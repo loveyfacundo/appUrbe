@@ -51,6 +51,102 @@ El escenario completó las 100 respuestas con HTTP 200. La medición es local y
 no representa rendimiento de producción. La meta de latencia sigue pendiente;
 el resultado se conserva como línea base y no bloquea el inicio de la Etapa 2.
 
+## Carrera de cancelación contra inicio del viaje
+
+### Hipótesis previa
+
+Con 50 carreras simultáneas durante al menos 30 segundos por corrida, la versión
+ingenua de lectura y escritura separadas producirá inconsistencias de estado o
+de historial. La implementación final, que bloquea la fila del viaje dentro de
+una transacción y verifica el estado leído, mantendrá cero inconsistencias en
+tres corridas. Se espera un p95 menor a 200 ms por operación en este entorno
+local; esta cifra es una hipótesis, no un objetivo de producción.
+
+### Escenario y comparación
+
+`tests/performance/benchmark-cancelaciones.js` crea un esquema PostgreSQL
+temporal dentro de una base dedicada, aplica las migraciones y siembra viajes
+independientes. Cada lote ejecuta 50 carreras en paralelo (100 operaciones HTTP):
+una cancelación del pasajero y el inicio del viaje por el chofer. Cada viaje
+parte de `DRIVER_ARRIVING`, estado desde el que ambas operaciones son válidas
+según las reglas actuales del proyecto. No se mide la transición de llegada
+desde `ASSIGNED`, porque la política actual no permite cancelar desde ese estado.
+
+La variante **ingenua** es una línea base deliberadamente insegura y solo existe
+dentro de este benchmark: ambas operaciones leen el mismo estado y luego
+escriben sin bloqueo ni condición de estado. Una barrera de prueba fuerza esa
+lectura obsoleta. La variante **final** ejecuta los casos de uso reales sobre
+`RepositorioViajesPostgres`, que persiste transaccionalmente y bloquea la fila.
+El proceso servidor de prueba expone un HTTP mínimo para aislar estos casos de
+uso. Por eso la medición sí incluye HTTP y mide lag/memoria de ese servidor, pero
+no pasa por el router de producción, JWT ni sus límites de solicitudes. Es una
+prueba de concurrencia e integridad, no una medición de extremo a extremo de
+seguridad o de toda la API.
+
+La inconsistencia se cuenta por viaje cuando el estado final no es válido, la
+penalidad no corresponde al estado previo registrado o la línea base acepta dos
+transiciones basadas en el mismo estado anterior. Las respuestas HTTP 409 de
+conflicto esperadas en la versión final no se cuentan como errores.
+
+### Entorno y comando reproducible
+
+- Windows 11 Pro 10.0.26300, 12 procesadores lógicos y 31,93 GiB de RAM.
+- Node.js 22.23.4 y PostgreSQL 16.4 en Docker Desktop (imagen PostGIS 3.4).
+- Pool del servidor de benchmark limitado a 80 conexiones; base dedicada
+  `appurbe_test`.
+- Se ejecutaron 3 corridas de 30 segundos por variante: 6 corridas,
+  aproximadamente 3 minutos de carga sostenida.
+
+Crear la base de pruebas una sola vez si todavía no existe. Con los valores de
+referencia de `.env.example`, el comando es:
+
+```powershell
+docker compose exec -T postgres createdb -U appurbe appurbe_test
+$env:TEST_DATABASE_URL = "postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe_test"
+node tests/performance/benchmark-cancelaciones.js
+```
+
+`createdb` se ejecuta una sola vez; si la base ya existe, no repetir ese paso.
+El benchmark rechaza nombres de base que no incluyan `test` o `bench`, crea y
+elimina un esquema temporal, y no escribe en la base de la aplicación. Si
+cambian credenciales o puerto local, ajustar la URL con los valores de `.env`.
+
+### Resultados
+
+Latencias en milisegundos, throughput en operaciones por segundo y memoria en
+MiB. Cada fila representa una corrida sostenida independiente.
+
+| Escenario | Variante | Rep. | Carreras | Ops/s | p50 (ms) | p95 (ms) | p99 (ms) | Lag p99 (ms) | Lag máx. (ms) | RSS máx. (MiB) | Heap máx. (MiB) | Carreras inconsistentes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Inicio | Ingenua | 1 | 9.500 | 631,92 | 114,605 | 178,379 | 220,306 | 42,861 | 85,459 | 181,88 | 111,90 | 9.500 |
+| Inicio | Final | 1 | 9.000 | 597,37 | 124,522 | 202,921 | 252,628 | 26,608 | 72,614 | 117,09 | 47,55 | 0 |
+| Inicio | Final | 2 | 9.850 | 654,16 | 122,421 | 148,673 | 168,465 | 23,151 | 58,130 | 116,43 | 48,45 | 0 |
+| Inicio | Ingenua | 2 | 14.900 | 989,21 | 73,387 | 109,181 | 193,409 | 30,196 | 61,964 | 245,73 | 171,49 | 14.900 |
+| Inicio | Ingenua | 3 | 13.550 | 903,15 | 79,925 | 126,539 | 154,629 | 33,653 | 74,842 | 233,23 | 159,50 | 13.550 |
+| Inicio | Final | 3 | 7.700 | 511,00 | 144,162 | 261,491 | 444,272 | 31,441 | 119,538 | 116,79 | 50,75 | 0 |
+
+### Conclusión
+
+La hipótesis de integridad se cumplió: la línea base ingenua reprodujo
+inconsistencias en las 37.950 carreras medidas, mientras que la implementación
+final registró cero en 26.550 carreras. En la final, una de tres repeticiones
+tuvo p95 por debajo de 200 ms; las otras llegaron a 202,921 y 261,491 ms. Por
+lo tanto,
+el objetivo de latencia no se cumple de forma consistente y queda informado
+como tal. El p99 final varió entre 168,465 y 444,272 ms.
+
+La implementación final sostuvo 511,00–654,16 operaciones/s. Su RSS máximo fue
+116,43–117,09 MiB y su heap máximo 47,55–50,75 MiB. El lag p99 del servidor fue
+23,151–31,441 ms y el máximo absoluto 119,538 ms. La variante ingenua tuvo más
+throughput, pero también mayor memoria y corrompió el estado/historial en todas
+las carreras observadas; por ello no es una alternativa válida.
+
+La línea base insegura es un simulador de referencia dentro del benchmark, no
+una versión desplegable. Esta evidencia cubre una carrera de negocio permitida
+por las reglas actuales, sobre HTTP de prueba, casos de uso y PostgreSQL. Para
+la carga de 500 choferes y la comparación ingenua/PostGIS del servicio, ver el
+benchmark de ubicaciones y despacho de este mismo informe.
+
 ## Benchmark de ubicaciones y despacho
 
 ### Hipótesis previa

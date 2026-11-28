@@ -3,7 +3,11 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { ServicioIdentidad } = require('../src/servicio-identidad');
-const { RepositorioIdentidadPostgres } = require('../src/repositorio-identidad');
+const {
+  RepositorioIdentidadMemoria,
+  RepositorioIdentidadPostgres,
+  verificarPassword
+} = require('../src/repositorio-identidad');
 const { ServicioFlota } = require('../../conductores/src/servicio-flota');
 const {
   RepositorioFlotaMemoria,
@@ -60,6 +64,57 @@ test('registro e inicio de sesión cumplen roles y contraseñas', async () => {
     () => identidad.registrar({ name: 'Corto', email: 'x', password: '123' }),
     ErrorDeValidacion
   );
+});
+
+test('usa Argon2id para nuevas contraseñas y migra hashes scrypt al iniciar sesión', async () => {
+  const repositorio = new RepositorioIdentidadMemoria();
+  const identidad = new ServicioIdentidad({ secret, repositorio });
+  const registrada = await identidad.registrar({
+    name: 'Usuario Nuevo',
+    email: 'nuevo@appurbe.test',
+    password: 'secreto123',
+    role: 'pasajero'
+  });
+  const hashNuevo = repositorio.usuarios.get(registrada.user.email).passwordHash;
+  assert.match(hashNuevo, /^\$argon2id\$/);
+  assert.equal(await verificarPassword('secreto123', hashNuevo), true);
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hashAntiguo = crypto.scryptSync('clave-antigua', salt, 64).toString('hex');
+  await repositorio.guardar({
+    id: crypto.randomUUID(),
+    email: 'antiguo@appurbe.test',
+    name: 'Usuario Antiguo',
+    passwordHash: `scrypt:${salt}:${hashAntiguo}`,
+    active: true,
+    role: 'pasajero',
+    permissions: []
+  });
+
+  await identidad.login({
+    email: 'antiguo@appurbe.test',
+    password: 'clave-antigua'
+  });
+  const hashMigrado = repositorio.usuarios.get('antiguo@appurbe.test').passwordHash;
+  assert.match(hashMigrado, /^\$argon2id\$/);
+  assert.equal(await verificarPassword('clave-antigua', hashMigrado), true);
+});
+
+test('el repositorio de identidad usa parámetros para correos con carga de inyección SQL', async () => {
+  const correoMalicioso = "' OR 1=1 --";
+  let consultaEjecutada;
+  const repositorio = new RepositorioIdentidadPostgres({
+    pool: {
+      query: async (...argumentos) => {
+        consultaEjecutada = argumentos;
+        return { rows: [] };
+      }
+    }
+  });
+
+  assert.equal(await repositorio.buscarPorEmail(correoMalicioso), null);
+  assert.match(consultaEjecutada[0], /WHERE email = \$1/);
+  assert.deepEqual(consultaEjecutada[1], [correoMalicioso.trim().toLowerCase()]);
 });
 
 test('chofer necesita perfil, vehículo y habilitación antes de disponibilidad', async () => {
@@ -344,7 +399,8 @@ test('el servidor usa PostgreSQL para registrar y autenticar usuarios', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-correlation-id': correlationId
+        'x-correlation-id': correlationId,
+        'idempotency-key': crypto.randomUUID()
       },
       body: JSON.stringify({
         name: 'Usuario HTTP Persistente',
@@ -411,12 +467,21 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
       'content-type': 'application/json',
       'x-correlation-id': correlationId
     };
-    const request = (path, { method = 'GET', token, bootstrap, body } = {}) => fetch(`${baseUrl}${path}`, {
+    const request = (path, {
+      method = 'GET',
+      token,
+      bootstrap,
+      body,
+      idempotencyKey = crypto.randomUUID()
+    } = {}) => fetch(`${baseUrl}${path}`, {
       method,
       headers: {
         ...jsonHeaders,
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...(bootstrap ? { 'x-bootstrap-token': bootstrap } : {})
+        ...(bootstrap ? { 'x-bootstrap-token': bootstrap } : {}),
+        ...(method === 'POST' && idempotencyKey
+          ? { 'idempotency-key': idempotencyKey }
+          : {})
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
@@ -428,66 +493,185 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
     });
     assert.equal(badBootstrap.status, 401);
 
-    const bootstraps = await Promise.all([
-      request('/api/v1/identidad/bootstrap/administrador', {
-        method: 'POST',
-        bootstrap: bootstrapToken,
+    const bootstrapRequests = [
+      {
+        idempotencyKey: crypto.randomUUID(),
         body: {
           name: 'Administrador inicial',
           email: 'admin@test.local',
           password: 'secreto123'
         }
-      }),
-      request('/api/v1/identidad/bootstrap/administrador', {
-        method: 'POST',
-        bootstrap: bootstrapToken,
+      },
+      {
+        idempotencyKey: crypto.randomUUID(),
         body: {
           name: 'Administrador concurrente',
           email: 'admin2@test.local',
           password: 'secreto123'
         }
+      }
+    ];
+    const bootstraps = await Promise.all(bootstrapRequests.map((solicitud) =>
+      request('/api/v1/identidad/bootstrap/administrador', {
+        method: 'POST',
+        bootstrap: bootstrapToken,
+        body: solicitud.body,
+        idempotencyKey: solicitud.idempotencyKey
       })
-    ]);
+    ));
     assert.deepEqual(bootstraps.map((response) => response.status).sort(), [201, 409]);
-    const bootstrap = bootstraps.find((response) => response.status === 201);
+    const indiceBootstrapGanador = bootstraps.findIndex((response) => response.status === 201);
+    const bootstrap = bootstraps[indiceBootstrapGanador];
     const adminSession = await bootstrap.json();
     assert.equal(adminSession.user.role, 'administrador');
-
-    const registroChofer = await request('/api/v1/identidad/registro', {
+    const bootstrapRepetido = await request('/api/v1/identidad/bootstrap/administrador', {
       method: 'POST',
+      bootstrap: bootstrapToken,
+      body: bootstrapRequests[indiceBootstrapGanador].body,
+      idempotencyKey: bootstrapRequests[indiceBootstrapGanador].idempotencyKey
+    });
+    assert.equal(bootstrapRepetido.status, 201);
+    assert.deepEqual(await bootstrapRepetido.json(), adminSession);
+
+    const registroSinClave = await request('/api/v1/identidad/registro', {
+      method: 'POST',
+      idempotencyKey: null,
       body: {
-        name: 'Chofer de integración',
-        email: 'chofer@test.local',
+        name: 'Sin clave',
+        email: `sin-clave-${crypto.randomUUID()}@test.local`,
         password: 'secreto123',
-        role: 'chofer'
+        role: 'pasajero'
       }
     });
+    assert.equal(registroSinClave.status, 422);
+
+    const usuarioAdminPayload = {
+      name: 'Usuario por administrador',
+      email: `admin-create-${crypto.randomUUID()}@test.local`,
+      password: 'secreto123',
+      role: 'operador'
+    };
+    const claveUsuarioAdmin = crypto.randomUUID();
+    const [usuarioAdmin, usuarioAdminRepetido] = await Promise.all([
+      request('/api/v1/identidad/usuarios', {
+        method: 'POST',
+        token: adminSession.accessToken,
+        body: usuarioAdminPayload,
+        idempotencyKey: claveUsuarioAdmin
+      }),
+      request('/api/v1/identidad/usuarios', {
+        method: 'POST',
+        token: adminSession.accessToken,
+        body: usuarioAdminPayload,
+        idempotencyKey: claveUsuarioAdmin
+      })
+    ]);
+    assert.equal(usuarioAdmin.status, 201);
+    assert.equal(usuarioAdminRepetido.status, 201);
+    const sesionUsuarioAdmin = await usuarioAdmin.json();
+    assert.deepEqual(await usuarioAdminRepetido.json(), sesionUsuarioAdmin);
+
+    const payloadChofer = {
+      name: 'Chofer de integración',
+      email: `chofer-${crypto.randomUUID()}@test.local`,
+      password: 'secreto123',
+      role: 'chofer'
+    };
+    const claveRegistroChofer = crypto.randomUUID();
+    const [registroChofer, registroChoferRepetido] = await Promise.all([
+      request('/api/v1/identidad/registro', {
+        method: 'POST',
+        body: payloadChofer,
+        idempotencyKey: claveRegistroChofer
+      }),
+      request('/api/v1/identidad/registro', {
+        method: 'POST',
+        body: payloadChofer,
+        idempotencyKey: claveRegistroChofer
+      })
+    ]);
     assert.equal(registroChofer.status, 201);
+    assert.equal(registroChoferRepetido.status, 201);
     const driverSession = await registroChofer.json();
     const driverId = driverSession.user.id;
-
-    const perfil = await request('/api/v1/conductores/perfil', {
+    assert.deepEqual(await registroChoferRepetido.json(), driverSession);
+    const registroConPayloadDistinto = await request('/api/v1/identidad/registro', {
       method: 'POST',
-      token: driverSession.accessToken,
-      body: {
-        licenseNumber: 'LIC-HTTP-1',
-        licenseExpiresAt: '2035-01-01'
-      }
+      body: { ...payloadChofer, name: 'Otro nombre' },
+      idempotencyKey: claveRegistroChofer
     });
+    assert.equal(registroConPayloadDistinto.status, 409);
+    const usuariosChofer = await pool.query(
+      'SELECT COUNT(*)::integer AS total FROM usuarios WHERE email = $1',
+      [payloadChofer.email]
+    );
+    assert.equal(usuariosChofer.rows[0].total, 1);
+
+    const payloadPerfil = {
+      licenseNumber: 'LIC-HTTP-1',
+      licenseExpiresAt: '2035-01-01'
+    };
+    const clavePerfil = crypto.randomUUID();
+    const [perfil, perfilRepetido] = await Promise.all([
+      request('/api/v1/conductores/perfil', {
+        method: 'POST',
+        token: driverSession.accessToken,
+        body: payloadPerfil,
+        idempotencyKey: clavePerfil
+      }),
+      request('/api/v1/conductores/perfil', {
+        method: 'POST',
+        token: driverSession.accessToken,
+        body: payloadPerfil,
+        idempotencyKey: clavePerfil
+      })
+    ]);
     assert.equal(perfil.status, 201);
-
-    const vehiculo = await request('/api/v1/conductores/vehiculos', {
+    assert.deepEqual(await perfilRepetido.json(), await perfil.json());
+    const perfilConPayloadDistinto = await request('/api/v1/conductores/perfil', {
       method: 'POST',
       token: driverSession.accessToken,
-      body: {
-        plate: 'HTTP123',
-        brand: 'Toyota',
-        model: 'Corolla',
-        year: 2024,
-        capacity: 4
-      }
+      body: { ...payloadPerfil, licenseNumber: 'LIC-OTRA' },
+      idempotencyKey: clavePerfil
     });
+    assert.equal(perfilConPayloadDistinto.status, 409);
+
+    const payloadVehiculo = {
+      plate: 'HTTP123',
+      brand: 'Toyota',
+      model: 'Corolla',
+      year: 2024,
+      capacity: 4
+    };
+    const claveVehiculo = crypto.randomUUID();
+    const [vehiculo, vehiculoRepetido] = await Promise.all([
+      request('/api/v1/conductores/vehiculos', {
+        method: 'POST',
+        token: driverSession.accessToken,
+        body: payloadVehiculo,
+        idempotencyKey: claveVehiculo
+      }),
+      request('/api/v1/conductores/vehiculos', {
+        method: 'POST',
+        token: driverSession.accessToken,
+        body: payloadVehiculo,
+        idempotencyKey: claveVehiculo
+      })
+    ]);
     assert.equal(vehiculo.status, 201);
+    assert.deepEqual(await vehiculoRepetido.json(), await vehiculo.json());
+    const vehiculoConPayloadDistinto = await request('/api/v1/conductores/vehiculos', {
+      method: 'POST',
+      token: driverSession.accessToken,
+      body: { ...payloadVehiculo, brand: 'Honda' },
+      idempotencyKey: claveVehiculo
+    });
+    assert.equal(vehiculoConPayloadDistinto.status, 409);
+    const vehiculos = await pool.query(
+      'SELECT COUNT(*)::integer AS total FROM vehiculos WHERE conductor_id = $1',
+      [driverId]
+    );
+    assert.equal(vehiculos.rows[0].total, 1);
 
     const habilitar = await request(`/api/v1/conductores/${driverId}/habilitacion`, {
       method: 'PATCH',
@@ -504,12 +688,28 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
     });
     assert.equal(disponibilidad.status, 200);
 
-    const ubicacion = await request(`/api/v1/conductores/${driverId}/ubicacion`, {
-      method: 'POST',
-      token: driverSession.accessToken,
-      body: { latitude: -34.6037, longitude: -58.3816, accuracyMeters: 10 }
-    });
+    const claveUbicacion = crypto.randomUUID();
+    const payloadUbicacion = {
+      latitude: -34.6037,
+      longitude: -58.3816,
+      accuracyMeters: 10
+    };
+    const [ubicacion, ubicacionRepetida] = await Promise.all([
+      request(`/api/v1/conductores/${driverId}/ubicacion`, {
+        method: 'POST',
+        token: driverSession.accessToken,
+        body: payloadUbicacion,
+        idempotencyKey: claveUbicacion
+      }),
+      request(`/api/v1/conductores/${driverId}/ubicacion`, {
+        method: 'POST',
+        token: driverSession.accessToken,
+        body: payloadUbicacion,
+        idempotencyKey: claveUbicacion
+      })
+    ]);
     assert.equal(ubicacion.status, 200);
+    assert.deepEqual(await ubicacionRepetida.json(), await ubicacion.json());
     const ubicacionInvalida = await request(`/api/v1/conductores/${driverId}/ubicacion`, {
       method: 'POST',
       token: driverSession.accessToken,

@@ -17,18 +17,67 @@ function validarUuid(valor) {
   }
 }
 
+function contieneCaracterControl(valor) {
+  return [...valor].some((caracter) => {
+    const codigo = caracter.charCodeAt(0);
+    return codigo < 32 || codigo === 127;
+  });
+}
+
+function validarDatosPerfil({ licenseNumber, licenseExpiresAt }) {
+  if (typeof licenseNumber !== 'string' || licenseNumber.trim().length < 1 ||
+      licenseNumber.trim().length > 64 || contieneCaracterControl(licenseNumber)) {
+    throw new ErrorDeValidacion('licenseNumber no es válido');
+  }
+  if (typeof licenseExpiresAt !== 'string' || licenseExpiresAt.length > 50 ||
+      Number.isNaN(Date.parse(licenseExpiresAt))) {
+    throw new ErrorDeValidacion('licenseExpiresAt no es válido');
+  }
+  if (new Date(licenseExpiresAt).getTime() <= Date.now()) {
+    throw new ErrorDeValidacion('La licencia está vencida');
+  }
+}
+
+function validarDatosVehiculo({ plate, brand, model, year, capacity }) {
+  const textos = [
+    ['plate', plate, 2, 16],
+    ['brand', brand, 1, 64],
+    ['model', model, 1, 64]
+  ];
+  for (const [nombre, valor, minimo, maximo] of textos) {
+    if (typeof valor !== 'string' || valor.trim().length < minimo ||
+        valor.trim().length > maximo || contieneCaracterControl(valor)) {
+      throw new ErrorDeValidacion(`${nombre} no es válido`);
+    }
+  }
+  if (!Number.isInteger(year) || year < 1950 || year > 2200) {
+    throw new ErrorDeValidacion('year no es válido');
+  }
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 20) {
+    throw new ErrorDeValidacion('capacity no es válida');
+  }
+}
+
+function validarCoordenadas({ latitude, longitude, accuracyMeters }) {
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+    throw new ErrorDeValidacion('latitude no es válida');
+  }
+  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new ErrorDeValidacion('longitude no es válida');
+  }
+  if (accuracyMeters !== null && (!Number.isFinite(accuracyMeters) || accuracyMeters < 0)) {
+    throw new ErrorDeValidacion('accuracyMeters no es válido');
+  }
+}
+
 class ServicioFlota {
   constructor({ repositorio = new RepositorioFlotaMemoria() } = {}) {
     this.repositorio = repositorio;
   }
 
-  async crearPerfil({ actor, licenseNumber, licenseExpiresAt }) {
+  async crearPerfil({ actor, licenseNumber, licenseExpiresAt, idempotencia }) {
     exigirRol(actor, ['chofer']);
-    if (!licenseNumber?.trim()) throw new ErrorDeValidacion('licenseNumber es obligatorio');
-    if (!licenseExpiresAt || Number.isNaN(Date.parse(licenseExpiresAt))) throw new ErrorDeValidacion('licenseExpiresAt no es válido');
-    if (new Date(licenseExpiresAt).getTime() <= Date.now()) throw new ErrorDeValidacion('La licencia está vencida');
-    const existente = await this.repositorio.buscarPerfilPorUsuario(actor.identificador);
-    if (existente) throw new ConflictoDeEstado('El chofer ya tiene perfil');
+    validarDatosPerfil({ licenseNumber, licenseExpiresAt });
     const perfil = {
       id: actor.identificador,
       usuarioId: actor.identificador,
@@ -38,7 +87,14 @@ class ServicioFlota {
       disponible: false
     };
     try {
-      return await this.repositorio.guardarPerfil(perfil);
+      return await this._ejecutarIdempotente(idempotencia, async (cliente) => {
+        const existente = await this.repositorio.buscarPerfilPorUsuario(
+          actor.identificador,
+          cliente
+        );
+        if (existente) throw new ConflictoDeEstado('El chofer ya tiene perfil');
+        return this.repositorio.guardarPerfil(perfil, cliente);
+      });
     } catch (error) {
       if (error.code === '23505') {
         throw new ConflictoDeEstado('El chofer ya tiene perfil o licencia registrada');
@@ -47,17 +103,22 @@ class ServicioFlota {
     }
   }
 
-  async registrarVehiculo({ actor, conductorId = actor?.identificador, plate, brand, model, year, capacity = 4 }) {
+  async registrarVehiculo({
+    actor,
+    conductorId = actor?.identificador,
+    plate,
+    brand,
+    model,
+    year,
+    capacity = 4,
+    idempotencia
+  }) {
     exigirRol(actor, ['chofer', 'administrador']);
-    if (!plate?.trim() || !brand?.trim() || !model?.trim()) throw new ErrorDeValidacion('plate, brand y model son obligatorios');
-    if (!Number.isInteger(year) || year < 1950 || year > 2200) throw new ErrorDeValidacion('year no es válido');
-    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 20) throw new ErrorDeValidacion('capacity no es válida');
+    validarDatosVehiculo({ plate, brand, model, year, capacity });
     validarUuid(conductorId);
     if (actor.roles.includes('chofer') && conductorId !== actor.identificador) {
       throw new OperacionNoPermitida('El chofer solo puede registrar su propio vehículo');
     }
-    const perfil = await this.repositorio.buscarPerfil(conductorId);
-    if (!perfil) throw new RecursoNoEncontrado('El chofer no tiene perfil');
     const vehiculo = {
       id: crypto.randomUUID(),
       conductorId,
@@ -68,7 +129,11 @@ class ServicioFlota {
       capacity
     };
     try {
-      return await this.repositorio.guardarVehiculo(vehiculo);
+      return await this._ejecutarIdempotente(idempotencia, async (cliente) => {
+        const perfil = await this.repositorio.buscarPerfil(conductorId, cliente);
+        if (!perfil) throw new RecursoNoEncontrado('El chofer no tiene perfil');
+        return this.repositorio.guardarVehiculo(vehiculo, cliente);
+      });
     } catch (error) {
       if (error.code === '23505') {
         throw new ConflictoDeEstado('La patente ya está registrada');
@@ -105,28 +170,35 @@ class ServicioFlota {
     return actualizado;
   }
 
-  async actualizarUbicacion({ actor, conductorId, latitude, longitude, accuracyMeters = null }) {
+  async actualizarUbicacion({
+    actor,
+    conductorId,
+    latitude,
+    longitude,
+    accuracyMeters = null,
+    idempotencia
+  }) {
     exigirRol(actor, ['chofer']);
     validarUuid(conductorId);
     if (actor.identificador !== conductorId) throw new OperacionNoPermitida('El chofer solo puede reportar su propia ubicación');
-    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) throw new ErrorDeValidacion('latitude no es válida');
-    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new ErrorDeValidacion('longitude no es válida');
-    if (accuracyMeters !== null && (!Number.isFinite(accuracyMeters) || accuracyMeters < 0)) throw new ErrorDeValidacion('accuracyMeters no es válido');
-    const perfil = await this.repositorio.buscarPerfil(conductorId);
-    if (!perfil) throw new RecursoNoEncontrado('El chofer no tiene perfil');
-    if (!perfil.habilitado || !perfil.disponible) {
-      throw new ConflictoDeEstado('El chofer debe estar habilitado y disponible para reportar ubicación');
-    }
-    const ubicacion = {
-      conductorId,
-      latitude,
-      longitude,
-      accuracyMeters,
-      recordedAt: new Date().toISOString()
-    };
-    const guardada = await this.repositorio.guardarUbicacion(ubicacion);
-    if (!guardada) throw new ConflictoDeEstado('El chofer debe estar disponible para reportar ubicación');
-    return guardada;
+    validarCoordenadas({ latitude, longitude, accuracyMeters });
+    return this._ejecutarIdempotente(idempotencia, async (cliente) => {
+      const perfil = await this.repositorio.buscarPerfil(conductorId, cliente);
+      if (!perfil) throw new RecursoNoEncontrado('El chofer no tiene perfil');
+      if (!perfil.habilitado || !perfil.disponible) {
+        throw new ConflictoDeEstado('El chofer debe estar habilitado y disponible para reportar ubicación');
+      }
+      const ubicacion = {
+        conductorId,
+        latitude,
+        longitude,
+        accuracyMeters,
+        recordedAt: new Date().toISOString()
+      };
+      const guardada = await this.repositorio.guardarUbicacion(ubicacion, cliente);
+      if (!guardada) throw new ConflictoDeEstado('El chofer debe estar disponible para reportar ubicación');
+      return guardada;
+    });
   }
 
   async listarDisponibles({ actor }) {
@@ -155,6 +227,20 @@ class ServicioFlota {
     if (typeof this.repositorio.eliminarUbicacionesVencidas === 'function') {
       await this.repositorio.eliminarUbicacionesVencidas();
     }
+  }
+
+  async _ejecutarIdempotente(idempotencia, ejecutar) {
+    if (!idempotencia) return ejecutar(undefined);
+    if (typeof this.repositorio.ejecutarIdempotente !== 'function') {
+      throw new ConflictoDeEstado('El repositorio no admite operaciones idempotentes');
+    }
+    return this.repositorio.ejecutarIdempotente({
+      ...idempotencia,
+      ejecutar,
+      crearErrorConflicto: () => new ConflictoDeEstado(
+        'La clave de idempotencia ya fue utilizada por otra operación'
+      )
+    });
   }
 
   async validarHabilitacion(conductorId, actor) {

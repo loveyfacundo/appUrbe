@@ -8,6 +8,26 @@ const {
 } = require('../../viajes/src/dominio/errores/errores');
 
 const ROLES = new Set(['pasajero', 'chofer', 'operador', 'administrador']);
+const PERMISOS_POR_ROL = new Map([
+  ['administrador', ['drivers:enable', 'drivers:disable', 'vehicles:register', 'drivers:read:available']],
+  ['operador', ['trips:read', 'trips:cancel', 'drivers:read:available']],
+  ['chofer', ['drivers:self', 'drivers:location', 'trips:accept']],
+  ['pasajero', ['trips:create', 'trips:read', 'trips:cancel']]
+]);
+
+function validarDatosUsuario({ name, email, password, role }) {
+  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
+    throw new ErrorDeValidacion('name debe tener entre 2 y 100 caracteres');
+  }
+  if (typeof email !== 'string' || email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    throw new ErrorDeValidacion('email no es válido');
+  }
+  if (!ROLES.has(role)) throw new ErrorDeValidacion('role no es válido');
+  if (typeof password !== 'string' || password.length < 8 || password.length > 1024) {
+    throw new ErrorDeValidacion('password debe tener entre 8 y 1024 caracteres');
+  }
+}
 
 function crearToken({ sub, roles, permissions = [], secret, expiresInSeconds = 3600 }) {
   const codificar = (valor) => Buffer.from(JSON.stringify(valor)).toString('base64url');
@@ -31,35 +51,42 @@ class ServicioIdentidad {
     this.secret = secret;
   }
 
-  async registrar({ name, email, password, role = 'pasajero' }) {
+  async registrar({ name, email, password, role = 'pasajero', idempotencia }) {
     if (!this.secret) throw new ErrorDeDominio('SERVICE_UNAVAILABLE', 'La autenticación no está configurada', 503);
-    const usuario = this._crearUsuario({ name, email, password, role });
-    if (await this.repositorio.buscarPorEmail(email)) throw new ErrorDeDominio('CONFLICT', 'El email ya está registrado', 409);
+    const usuario = await this._crearUsuario({ name, email, password, role });
 
     try {
-      await this.repositorio.guardar(usuario);
+      return await this._ejecutarIdempotente(idempotencia, async (cliente) => {
+        if (await this.repositorio.buscarPorEmail(usuario.email, cliente)) {
+          throw new ErrorDeDominio('CONFLICT', 'El email ya está registrado', 409);
+        }
+        await this.repositorio.guardar(usuario, cliente);
+        return this._respuestaSesion(usuario);
+      });
     } catch (error) {
       if (error.code === '23505') {
         throw new ErrorDeDominio('CONFLICT', 'El email ya está registrado', 409);
       }
       throw error;
     }
-    return this._respuestaSesion(usuario);
   }
 
-  async registrarAdministradorInicial({ name, email, password }) {
+  async registrarAdministradorInicial({ name, email, password, idempotencia }) {
     if (!this.secret) throw new ErrorDeDominio('SERVICE_UNAVAILABLE', 'La autenticación no está configurada', 503);
     if (typeof this.repositorio.guardarAdministradorInicial !== 'function') {
       throw new ErrorDeDominio('SERVICE_UNAVAILABLE', 'El alta inicial requiere persistencia PostgreSQL', 503);
     }
-    const usuario = this._crearUsuario({
+    const usuario = await this._crearUsuario({
       name,
       email,
       password,
       role: 'administrador'
     });
     try {
-      await this.repositorio.guardarAdministradorInicial(usuario);
+      return await this._ejecutarIdempotente(idempotencia, async (cliente) => {
+        await this.repositorio.guardarAdministradorInicial(usuario, cliente);
+        return this._respuestaSesion(usuario);
+      });
     } catch (error) {
       if (error.code === 'ADMIN_BOOTSTRAP_COMPLETE') {
         throw new ErrorDeDominio('CONFLICT', 'El administrador inicial ya fue creado', 409);
@@ -69,14 +96,24 @@ class ServicioIdentidad {
       }
       throw error;
     }
-    return this._respuestaSesion(usuario);
   }
 
   async login({ email, password }) {
     if (!this.secret) throw new ErrorDeDominio('SERVICE_UNAVAILABLE', 'La autenticación no está configurada', 503);
-    const usuario = await this.repositorio.buscarPorEmail(email);
-    if (!usuario || !usuario.active || !verificarPassword(password, usuario.passwordHash)) {
+    if (typeof email !== 'string' || email.length > 254 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+        typeof password !== 'string' || password.length > 1024) {
+      throw new ErrorDeValidacion('Las credenciales no son válidas');
+    }
+    const usuario = await this.repositorio.buscarPorEmail(email.trim().toLowerCase());
+    if (!usuario || !usuario.active || !await verificarPassword(password, usuario.passwordHash)) {
       throw new ErrorDeDominio('UNAUTHORIZED', 'Credenciales inválidas', 401);
+    }
+    if (usuario.passwordHash.startsWith('scrypt:')) {
+      const passwordHash = await hashPassword(password);
+      const actualizado = await this.repositorio.actualizarHashPassword(usuario.email, passwordHash);
+      if (!actualizado) throw new Error('No se pudo actualizar el hash de contraseña');
+      usuario.passwordHash = passwordHash;
     }
     return this._respuestaSesion(usuario);
   }
@@ -109,15 +146,32 @@ class ServicioIdentidad {
     };
   }
 
-  _crearUsuario({ name, email, password, role }) {
-    if (typeof name !== 'string' || name.trim().length < 2) throw new ErrorDeValidacion('name debe tener al menos 2 caracteres');
-    if (typeof email !== 'string' || !email.includes('@')) throw new ErrorDeValidacion('email no es válido');
-    if (!ROLES.has(role)) throw new ErrorDeValidacion('role no es válido');
-    if (typeof password !== 'string' || password.length < 8) throw new ErrorDeValidacion('password debe tener al menos 8 caracteres');
+  async _ejecutarIdempotente(idempotencia, ejecutar) {
+    if (!idempotencia) return ejecutar(undefined);
+    if (typeof this.repositorio.ejecutarIdempotente !== 'function') {
+      throw new ErrorDeDominio(
+        'SERVICE_UNAVAILABLE',
+        'El repositorio no admite operaciones idempotentes',
+        503
+      );
+    }
+    return this.repositorio.ejecutarIdempotente({
+      ...idempotencia,
+      ejecutar,
+      crearErrorConflicto: () => new ErrorDeDominio(
+        'CONFLICT',
+        'La clave de idempotencia ya fue utilizada por otra operación',
+        409
+      )
+    });
+  }
+
+  async _crearUsuario({ name, email, password, role }) {
+    validarDatosUsuario({ name, email, password, role });
 
     let passwordHash;
     try {
-      passwordHash = hashPassword(password);
+      passwordHash = await hashPassword(password);
     } catch (error) {
       throw new ErrorDeValidacion(error.message);
     }
@@ -128,13 +182,7 @@ class ServicioIdentidad {
       passwordHash,
       active: true,
       role,
-      permissions: role === 'administrador'
-        ? ['drivers:enable', 'drivers:disable', 'vehicles:register', 'drivers:read:available']
-        : role === 'operador'
-          ? ['trips:read', 'trips:cancel', 'drivers:read:available']
-          : role === 'chofer'
-            ? ['drivers:self', 'drivers:location', 'trips:accept']
-            : ['trips:create', 'trips:read', 'trips:cancel']
+      permissions: [...PERMISOS_POR_ROL.get(role)]
     };
   }
 }

@@ -19,10 +19,24 @@ class CobroSimulado {
     }
     const existente = this.cobros.get(claveIdempotencia);
     if (existente) {
-      if (existente.tripId !== tripId || existente.amount !== amount) {
+      if (existente.tripId !== tripId ||
+          existente.passengerId !== passengerId ||
+          existente.amount !== amount ||
+          existente.currency !== currency) {
         throw new ConflictoDeEstado('La clave de idempotencia fue reutilizada con otro cobro');
       }
       return existente;
+    }
+    if (this.repositorio?.capturar) {
+      const cobro = await this.repositorio.capturar({
+        tripId,
+        passengerId,
+        amount,
+        currency,
+        claveIdempotencia
+      });
+      this.cobros.set(claveIdempotencia, cobro);
+      return cobro;
     }
     const cobro = {
       id: crypto.randomUUID(),

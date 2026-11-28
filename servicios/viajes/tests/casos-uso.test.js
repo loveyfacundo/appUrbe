@@ -4,6 +4,9 @@ const { crearModuloViajes } = require('../src/composicion');
 const { ConflictoDeEstado, OperacionNoPermitida, RecursoNoEncontrado } = require('../src/dominio/errores/errores');
 const { PoliticaCancelaciones } = require('../src/dominio/politica-cancelaciones');
 const { Viaje, ESTADOS } = require('../src/dominio/entidades/viaje');
+const { aplicarMigraciones } = require('../src/infra/db/aplicar-migraciones');
+const { CobroSimulado } = require('../../pagos/src/cobro-simulado');
+const { RepositorioPagosPostgres } = require('../../pagos/src/repositorio-pagos-postgres');
 
 const pasajero = '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
 const otroUsuario = '8a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
@@ -293,6 +296,183 @@ test('la penalidad configurada se aplica tras llegada y el reintento idempotente
   assert.deepEqual(repetida, primera);
   assert.equal(modulo.publicador.eventos.filter((evento) =>
     evento.eventType === 'TripCancelled').length, 1);
+});
+
+test('completar un viaje con la misma clave no duplica cobro ni eventos externos', async () => {
+  const modulo = crearModuloViajes();
+  const viaje = await solicitar(modulo, 'idempotencia-finalizacion');
+  const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const actor = { identificador: conductorId, roles: ['conductor'] };
+
+  await modulo.casosUso.aceptarAsignacion.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    claveIdempotencia: 'idempotencia-asignacion',
+    idCorrelacion
+  });
+  await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.EN_ORIGEN,
+    claveIdempotencia: 'idempotencia-llegada',
+    idCorrelacion
+  });
+  const inicio = await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.EN_CURSO,
+    claveIdempotencia: 'idempotencia-inicio',
+    idCorrelacion
+  });
+  const inicioRepetido = await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.EN_CURSO,
+    claveIdempotencia: 'idempotencia-inicio',
+    idCorrelacion
+  });
+  assert.deepEqual(inicioRepetido, inicio);
+
+  const datosFinalizacion = {
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.FINALIZADO,
+    distanciaRealKm: 0,
+    tiempoRealMin: 0,
+    claveIdempotencia: 'idempotencia-cobro',
+    idCorrelacion
+  };
+  const finalizado = await modulo.casosUso.actualizarEstado.ejecutar(datosFinalizacion);
+  const finalizacionRepetida = await modulo.casosUso.actualizarEstado.ejecutar(datosFinalizacion);
+
+  assert.deepEqual(finalizacionRepetida, finalizado);
+  assert.equal(finalizado.estado, ESTADOS.FINALIZADO);
+  assert.equal(modulo.casosUso.actualizarEstado.cobroSimulado.cobros.size, 1);
+  for (const evento of ['TripRequested', 'DriverAssigned', 'TripStarted', 'TripCompleted']) {
+    assert.equal(
+      modulo.publicador.eventos.filter((publicacion) => publicacion.eventType === evento).length,
+      1,
+      `${evento} debe publicarse una sola vez`
+    );
+  }
+});
+
+test('un reintento completa el cobro persistente si el primer intento falla después de finalizar', {
+  skip: !process.env.TEST_DATABASE_URL
+}, async () => {
+  const { Pool } = require('pg');
+  const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const cobroPersistente = new CobroSimulado({
+    repositorio: new RepositorioPagosPostgres({ pool })
+  });
+  let fallarPrimerCobro = true;
+  const cobroConFalloTransitorio = {
+    capturar: async (datos) => {
+      if (fallarPrimerCobro) {
+        fallarPrimerCobro = false;
+        throw new Error('Fallo transitorio del simulador de pagos');
+      }
+      return cobroPersistente.capturar(datos);
+    }
+  };
+  const modulo = crearModuloViajes({ pool, cobroSimulado: cobroConFalloTransitorio });
+  const identificadorViaje = crypto.randomUUID();
+  const conductorId = crypto.randomUUID();
+  const claveSolicitud = crypto.randomUUID();
+  const claveAsignacion = crypto.randomUUID();
+  const claveLlegada = crypto.randomUUID();
+  const claveInicio = crypto.randomUUID();
+  const claveFinalizacion = crypto.randomUUID();
+  const clavesIdempotencia = [
+    `${pasajero}:${claveSolicitud}`,
+    `${conductorId}:${claveAsignacion}`,
+    `${conductorId}:${claveLlegada}`,
+    `${conductorId}:${claveInicio}`,
+    `${conductorId}:${claveFinalizacion}`,
+    `${conductorId}:${claveFinalizacion}:payment`
+  ];
+  const actor = { identificador: conductorId, roles: ['chofer'] };
+  let viajeCreado = false;
+
+  try {
+    await aplicarMigraciones(pool);
+    const viaje = await modulo.casosUso.solicitar.ejecutar({
+      pasajeroId: pasajero,
+      ...base,
+      claveIdempotencia: claveSolicitud,
+      idCorrelacion
+    });
+    viajeCreado = true;
+    await modulo.casosUso.aceptarAsignacion.ejecutar({
+      identificadorViaje: viaje.identificador,
+      actor,
+      claveIdempotencia: claveAsignacion,
+      idCorrelacion
+    });
+    await modulo.casosUso.actualizarEstado.ejecutar({
+      identificadorViaje: viaje.identificador,
+      actor,
+      estado: ESTADOS.EN_ORIGEN,
+      claveIdempotencia: claveLlegada,
+      idCorrelacion
+    });
+    await modulo.casosUso.actualizarEstado.ejecutar({
+      identificadorViaje: viaje.identificador,
+      actor,
+      estado: ESTADOS.EN_CURSO,
+      claveIdempotencia: claveInicio,
+      idCorrelacion
+    });
+
+    const finalizacion = {
+      identificadorViaje: viaje.identificador,
+      actor,
+      estado: ESTADOS.FINALIZADO,
+      distanciaRealKm: 0,
+      tiempoRealMin: 0,
+      claveIdempotencia: claveFinalizacion,
+      idCorrelacion
+    };
+    await assert.rejects(
+      () => modulo.casosUso.actualizarEstado.ejecutar(finalizacion),
+      /Fallo transitorio del simulador/
+    );
+    const repetida = await modulo.casosUso.actualizarEstado.ejecutar(finalizacion);
+    assert.equal(repetida.estado, ESTADOS.FINALIZADO);
+    assert.equal((await pool.query(
+      'SELECT COUNT(*)::integer AS total FROM pagos WHERE viaje_id = $1',
+      [viaje.identificador]
+    )).rows[0].total, 1);
+    const evento = await pool.query(
+      `SELECT payload
+         FROM eventos_outbox
+        WHERE payload->>'tripId' = $1 AND event_type = 'TripCompleted'`,
+      [viaje.identificador]
+    );
+    assert.equal(evento.rowCount, 1);
+    assert.equal(evento.rows[0].payload.finalAmount, 500);
+  } finally {
+    if (viajeCreado) {
+      await pool.query(
+        'DELETE FROM idempotencia WHERE clave = ANY($1::varchar[])',
+        [clavesIdempotencia]
+      );
+      await pool.query(
+        'DELETE FROM pagos WHERE viaje_id = $1',
+        [identificadorViaje]
+      );
+      await pool.query(
+        `DELETE FROM eventos_outbox WHERE payload->>'tripId' = $1`,
+        [identificadorViaje]
+      );
+      await pool.query(
+        'DELETE FROM historial_estados_viaje WHERE viaje_id = $1',
+        [identificadorViaje]
+      );
+      await pool.query('DELETE FROM viajes WHERE id = $1', [identificadorViaje]);
+    }
+    await pool.end();
+  }
 });
 
 test('el límite de cancelaciones usa una ventana móvil', async () => {

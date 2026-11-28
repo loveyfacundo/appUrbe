@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { CobroSimulado } = require('../src/cobro-simulado');
+const { RepositorioPagosPostgres } = require('../src/repositorio-pagos-postgres');
+const { aplicarMigraciones } = require('../../viajes/src/infra/db/aplicar-migraciones');
 const { ConflictoDeEstado } = require('../../viajes/src/dominio/errores/errores');
 
 test('un reintento idempotente no captura el cobro dos veces', async () => {
@@ -34,4 +37,46 @@ test('rechaza reutilizar la clave de cobro con otro monto', async () => {
     }),
     ConflictoDeEstado
   );
+});
+
+test('PostgreSQL conserva un cobro idempotente tras recrear el servicio', {
+  skip: !process.env.TEST_DATABASE_URL
+}, async () => {
+  const { Pool } = require('pg');
+  const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const tripId = crypto.randomUUID();
+  const passengerId = crypto.randomUUID();
+  const claveIdempotencia = `${passengerId}:${crypto.randomUUID()}`;
+  const datos = {
+    tripId,
+    passengerId,
+    amount: 1250,
+    currency: 'ARS',
+    claveIdempotencia
+  };
+  try {
+    await aplicarMigraciones(pool);
+    const primero = await new CobroSimulado({
+      repositorio: new RepositorioPagosPostgres({ pool })
+    }).capturar(datos);
+    const reintentoTrasReinicio = await new CobroSimulado({
+      repositorio: new RepositorioPagosPostgres({ pool })
+    }).capturar(datos);
+
+    assert.deepEqual(reintentoTrasReinicio, primero);
+    assert.equal((await pool.query(
+      'SELECT COUNT(*)::integer AS total FROM pagos WHERE viaje_id = $1',
+      [tripId]
+    )).rows[0].total, 1);
+    await assert.rejects(
+      () => new CobroSimulado({
+        repositorio: new RepositorioPagosPostgres({ pool })
+      }).capturar({ ...datos, amount: 1300 }),
+      ConflictoDeEstado
+    );
+  } finally {
+    await pool.query('DELETE FROM idempotencia WHERE clave = $1', [claveIdempotencia]);
+    await pool.query('DELETE FROM pagos WHERE viaje_id = $1', [tripId]);
+    await pool.end();
+  }
 });

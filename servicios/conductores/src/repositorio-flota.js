@@ -1,15 +1,31 @@
 const {
   RETENCION_UBICACION_MS
 } = require('./politica-ubicaciones');
+const {
+  crearEjecutorIdempotenteMemoria,
+  ejecutarIdempotentePostgres
+} = require('../../../infraestructura/postgres/idempotencia');
 
 class RepositorioFlotaMemoria {
   constructor() {
     this.perfiles = new Map();
     this.vehiculos = new Map();
     this.ubicaciones = new Map();
+    this.ejecutarIdempotenteMemoria = crearEjecutorIdempotenteMemoria();
+  }
+
+  async ejecutarIdempotente(opciones) {
+    return this.ejecutarIdempotenteMemoria(opciones);
   }
 
   async guardarPerfil(perfil) {
+    if (this.perfiles.has(perfil.id) ||
+        [...this.perfiles.values()].some((existente) =>
+          existente.licenseNumber === perfil.licenseNumber)) {
+      const error = new Error('El chofer ya tiene perfil o licencia registrada');
+      error.code = '23505';
+      throw error;
+    }
     this.perfiles.set(perfil.id, perfil);
     return perfil;
   }
@@ -118,8 +134,12 @@ class RepositorioFlotaPostgres {
     this.pool = pool;
   }
 
-  async guardarPerfil(perfil) {
-    const resultado = await this.pool.query(
+  async ejecutarIdempotente(opciones) {
+    return ejecutarIdempotentePostgres({ pool: this.pool, ...opciones });
+  }
+
+  async guardarPerfil(perfil, cliente = this.pool) {
+    const resultado = await cliente.query(
       `INSERT INTO conductores
         (id, usuario_id, licencia_numero, licencia_expira_en, disponible, activo)
        VALUES ($1, $2, $3, $4, $5, $6)
@@ -182,8 +202,8 @@ class RepositorioFlotaPostgres {
     return convertirPerfil(resultado.rows[0]);
   }
 
-  async buscarPerfil(id) {
-    const resultado = await this.pool.query(
+  async buscarPerfil(id, cliente = this.pool) {
+    const resultado = await cliente.query(
       `SELECT id, usuario_id, licencia_numero, licencia_expira_en, disponible, activo
          FROM conductores
         WHERE id = $1`,
@@ -192,8 +212,8 @@ class RepositorioFlotaPostgres {
     return convertirPerfil(resultado.rows[0]);
   }
 
-  async buscarPerfilPorUsuario(usuarioId) {
-    const resultado = await this.pool.query(
+  async buscarPerfilPorUsuario(usuarioId, cliente = this.pool) {
+    const resultado = await cliente.query(
       `SELECT id, usuario_id, licencia_numero, licencia_expira_en, disponible, activo
          FROM conductores
         WHERE usuario_id = $1`,
@@ -202,8 +222,8 @@ class RepositorioFlotaPostgres {
     return convertirPerfil(resultado.rows[0]);
   }
 
-  async guardarVehiculo(vehiculo) {
-    const resultado = await this.pool.query(
+  async guardarVehiculo(vehiculo, cliente = this.pool) {
+    const resultado = await cliente.query(
       `INSERT INTO vehiculos
         (id, conductor_id, patente, marca, modelo, anio, capacidad, activo)
        VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
@@ -239,20 +259,15 @@ class RepositorioFlotaPostgres {
     return convertirVehiculo(resultado.rows[0]);
   }
 
-  async guardarUbicacion(ubicacion) {
-    const cliente = await this.pool.connect();
-    try {
-      await cliente.query('BEGIN');
+  async guardarUbicacion(ubicacion, clienteExterno) {
+    const guardar = async (cliente) => {
       const conductor = await cliente.query(
         `SELECT id FROM conductores
           WHERE id = $1 AND activo = TRUE AND disponible = TRUE
           FOR UPDATE`,
         [ubicacion.conductorId]
       );
-      if (conductor.rowCount === 0) {
-        await cliente.query('COMMIT');
-        return null;
-      }
+      if (conductor.rowCount === 0) return null;
       const resultado = await cliente.query(
         `INSERT INTO ubicaciones
           (conductor_id, latitud, longitud, precision_metros, posicion, registrada_en)
@@ -278,8 +293,17 @@ class RepositorioFlotaPostgres {
           ubicacion.accuracyMeters
         ]
       );
-      await cliente.query('COMMIT');
       return convertirUbicacion(resultado.rows[0]);
+    };
+
+    if (clienteExterno) return guardar(clienteExterno);
+
+    const cliente = await this.pool.connect();
+    try {
+      await cliente.query('BEGIN');
+      const resultado = await guardar(cliente);
+      await cliente.query('COMMIT');
+      return resultado;
     } catch (error) {
       await cliente.query('ROLLBACK');
       throw error;

@@ -20,6 +20,7 @@ const { ConsultarHistorial } = require('./dominio/casos-uso/consultar-historial'
 const { ConsultarViajesEnCurso } = require('./dominio/casos-uso/consultar-viajes-en-curso');
 const { CobroSimulado } = require('../../pagos/src/cobro-simulado');
 const { RepositorioPagosMemoria } = require('../../pagos/src/repositorio-pagos-memoria');
+const { RepositorioPagosPostgres } = require('../../pagos/src/repositorio-pagos-postgres');
 const { crearPoliticaCancelacionesDesdeEntorno } = require('./dominio/politica-cancelaciones');
 
 function crearPoolDb(url) {
@@ -125,9 +126,19 @@ async function cerrarRecursos({ despachadorOutbox, consumidor, pool, publicador,
   }
 }
 
-function instanciarCasosUso({ repositorio, idempotencia, publicador, bloqueador, politicaCancelaciones }) {
-  const cobroSimulado = new CobroSimulado({
-    repositorio: new RepositorioPagosMemoria()
+function instanciarCasosUso({
+  repositorio,
+  idempotencia,
+  publicador,
+  bloqueador,
+  politicaCancelaciones,
+  pool,
+  cobroSimulado: cobroSimuladoInyectado
+}) {
+  const cobroSimulado = cobroSimuladoInyectado || new CobroSimulado({
+    repositorio: pool
+      ? new RepositorioPagosPostgres({ pool })
+      : new RepositorioPagosMemoria()
   });
   return {
     solicitar: new SolicitarViaje({ repositorio, idempotencia, publicador }),
@@ -166,6 +177,7 @@ function crearModuloViajes(dependencias = {}) {
 
   return {
     repositorio,
+    clienteRedis,
     politicaCancelaciones,
     idempotencia,
     publicador,
@@ -206,7 +218,9 @@ function crearModuloViajes(dependencias = {}) {
       idempotencia,
       publicador,
       bloqueador,
-      politicaCancelaciones
+      politicaCancelaciones,
+      pool,
+      cobroSimulado: dependencias.cobroSimulado
     })
   };
 }

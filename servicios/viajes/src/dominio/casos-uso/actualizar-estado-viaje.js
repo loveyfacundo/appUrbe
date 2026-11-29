@@ -1,6 +1,7 @@
 const {
   ErrorDeValidacion,
-  OperacionNoPermitida
+  OperacionNoPermitida,
+  RecursoNoEncontrado
 } = require('../errores/errores');
 const { ESTADOS } = require('../entidades/viaje');
 const { esChofer } = require('../actores');
@@ -62,13 +63,42 @@ class ActualizarEstadoViaje {
     validarClaveYCorrelacion(claveIdempotencia, idCorrelacion);
 
     const clave = `${actor.identificador}:${claveIdempotencia}`;
-    const huella = JSON.stringify({ identificadorViaje, estado });
+    const huella = JSON.stringify({
+      identificadorViaje,
+      estado,
+      distanciaRealKm,
+      tiempoRealMin
+    });
 
     return this.bloqueador.ejecutar(`viaje:${identificadorViaje}`, async () => {
       const idempotente = await verificarIdempotencia(this.idempotencia, clave, huella);
-      if (idempotente.procesado) return idempotente.respuesta;
+      if (idempotente.procesado) {
+        if (estado === ESTADOS.FINALIZADO) {
+          await this._asegurarCobro({
+            viaje: idempotente.respuesta,
+            clave,
+            distanciaRealKm,
+            tiempoRealMin
+          });
+        }
+        return idempotente.respuesta;
+      }
 
       const evento = crearEventoEstado(this.publicador, estado, identificadorViaje, actor.identificador, idCorrelacion);
+      let tarifaFinal;
+      if (estado === ESTADOS.FINALIZADO) {
+        const viajeAntesDeFinalizar = await this.repositorio.buscarPorId(identificadorViaje);
+        if (!viajeAntesDeFinalizar) throw new RecursoNoEncontrado();
+        tarifaFinal = this._calcularTarifa({
+          viaje: viajeAntesDeFinalizar,
+          distanciaRealKm,
+          tiempoRealMin
+        });
+        if (evento) {
+          evento.payload.finalAmount = tarifaFinal.amount;
+          evento.payload.currency = tarifaFinal.currency;
+        }
+      }
       const viaje = await this.repositorio.actualizarEstadoOperativo({
         identificadorViaje,
         actorId: actor.identificador,
@@ -79,27 +109,11 @@ class ActualizarEstadoViaje {
 
       actualizarFechasEvento(evento, estado, viaje);
       if (estado === ESTADOS.FINALIZADO) {
-        const distanciaKm = distanciaRealKm ?? haversineKm(
-          { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud },
-          { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud }
-        );
-        const tarifa = calcularTarifa({
-          distanciaKm,
-          tiempoMinutos: tiempoRealMin ?? 30
+        await this._asegurarCobro({
+          viaje,
+          clave,
+          tarifa: tarifaFinal
         });
-        if (evento) {
-          evento.payload.finalAmount = tarifa.amount;
-          evento.payload.currency = tarifa.currency;
-        }
-        if (this.cobroSimulado) {
-          await this.cobroSimulado.capturar({
-            tripId: viaje.identificador,
-            passengerId: viaje.pasajeroId,
-            amount: tarifa.amount,
-            currency: tarifa.currency,
-            claveIdempotencia: clave
-          });
-        }
       }
 
       return publicarYGuardar({
@@ -112,6 +126,35 @@ class ActualizarEstadoViaje {
         respuesta: viaje.toJSON()
       });
     });
+  }
+
+  _calcularTarifa({ viaje, distanciaRealKm, tiempoRealMin }) {
+    const distanciaKm = distanciaRealKm ?? haversineKm(
+      { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud },
+      { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud }
+    );
+    return calcularTarifa({
+      distanciaKm,
+      tiempoMinutos: tiempoRealMin ?? 30
+    });
+  }
+
+  async _asegurarCobro({ viaje, clave, distanciaRealKm, tiempoRealMin, tarifa }) {
+    const importe = tarifa || this._calcularTarifa({
+      viaje,
+      distanciaRealKm,
+      tiempoRealMin
+    });
+    if (this.cobroSimulado) {
+      await this.cobroSimulado.capturar({
+        tripId: viaje.identificador,
+        passengerId: viaje.pasajeroId,
+        amount: importe.amount,
+        currency: importe.currency,
+        claveIdempotencia: `${clave}:payment`
+      });
+    }
+    return importe;
   }
 }
 

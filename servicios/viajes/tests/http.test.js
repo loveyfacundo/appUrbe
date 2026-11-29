@@ -95,7 +95,9 @@ function crearLectorSse(cuerpo) {
 }
 
 test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
-  const baseUrl = await iniciarApp(t);
+  const { crearModuloViajes } = require('../src/composicion');
+  const modulo = crearModuloViajes();
+  const baseUrl = await iniciarApp(t, { modulo });
   const crear = await crearViajeRequest(baseUrl);
   assert.equal(crear.status, 201);
   assert.equal(crear.headers.get('x-correlation-id'), correlationId);
@@ -114,15 +116,21 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
   assert.equal(consultar.status, 200);
   assert.equal((await consultar.json()).id, viaje.id);
 
-  const cancelar = await fetch(`${baseUrl}/api/v1/viajes/${viaje.id}/cancelacion`, {
+  const cancelarViaje = () => fetch(`${baseUrl}/api/v1/viajes/${viaje.id}/cancelacion`, {
     method: 'POST',
     headers: { ...headers(), 'idempotency-key': '4a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765' },
     body: JSON.stringify({ reason: 'Cambio de planes' })
   });
+  const cancelar = await cancelarViaje();
   assert.equal(cancelar.status, 200);
   const cancelado = await cancelar.json();
   assert.equal(cancelado.status, 'CANCELLED_BY_PASSENGER');
   assert.equal(cancelado.cancellation.penaltyAmount, 0);
+  const cancelacionRepetida = await cancelarViaje();
+  assert.equal(cancelacionRepetida.status, 200);
+  assert.deepEqual(await cancelacionRepetida.json(), cancelado);
+  assert.equal(modulo.publicador.eventos.filter((evento) =>
+    evento.eventType === 'TripCancelled').length, 1);
 });
 
 test('HTTP valida entrada y devuelve errores con correlationId', async (t) => {
@@ -583,4 +591,123 @@ test('SSE autoriza pasajero y conductor, actualiza y reconecta con una instantá
   });
   assert.equal(respuestaAjena.status, 403);
   assert.equal((await respuestaAjena.json()).code, 'FORBIDDEN');
+});
+
+test('HTTP agrega encabezados de seguridad y limita CORS a los orígenes permitidos', async (t) => {
+  const baseUrl = await iniciarApp(t, {
+    corsOrigins: ['https://frontend.appurbe.test']
+  });
+  const permitida = await fetch(`${baseUrl}/health`, {
+    headers: { origin: 'https://frontend.appurbe.test' }
+  });
+  assert.equal(permitida.status, 200);
+  assert.equal(permitida.headers.get('x-content-type-options'), 'nosniff');
+  assert.ok(permitida.headers.get('content-security-policy'));
+  assert.equal(
+    permitida.headers.get('access-control-allow-origin'),
+    'https://frontend.appurbe.test'
+  );
+
+  const bloqueada = await fetch(`${baseUrl}/health`, {
+    headers: { origin: 'https://sitio-no-autorizado.test' }
+  });
+  assert.equal(bloqueada.headers.get('access-control-allow-origin'), null);
+});
+
+test('HTTP limita intentos de login y operaciones costosas con 429 y headers', async (t) => {
+  const baseUrl = await iniciarApp(t, {
+    rateLimits: {
+      identity: { limit: 10, windowMs: 60_000 },
+      login: { limit: 2, windowMs: 60_000 },
+      expensive: { limit: 1, windowMs: 60_000 }
+    }
+  });
+  const login = () => fetch(`${baseUrl}/api/v1/identidad/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId
+    },
+    body: JSON.stringify({ email: 'usuario@appurbe.test', password: 'secreto123' })
+  });
+  assert.equal((await login()).status, 401);
+  assert.equal((await login()).status, 401);
+  const limitado = await login();
+  assert.equal(limitado.status, 429);
+  assert.equal((await limitado.json()).code, 'RATE_LIMIT_EXCEEDED');
+  assert.equal(limitado.headers.get('ratelimit-limit'), '2');
+  assert.ok(limitado.headers.get('ratelimit-remaining'));
+  assert.ok(limitado.headers.get('ratelimit-reset'));
+  assert.ok(limitado.headers.get('retry-after'));
+
+  const cotizar = () => fetch(`${baseUrl}/api/v1/tarifas/estimacion`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId
+    },
+    body: JSON.stringify({})
+  });
+  assert.equal((await cotizar()).status, 401);
+  assert.equal((await cotizar()).status, 429);
+});
+
+test('el rate limit Redis se comparte entre instancias del servidor', {
+  skip: !process.env.TEST_REDIS_URL
+}, async (t) => {
+  const { createClient } = require('redis');
+  const clienteRedis = createClient({ url: process.env.TEST_REDIS_URL });
+  await clienteRedis.connect();
+  t.after(() => clienteRedis.quit());
+
+  const rateLimitPrefix = `test:${crypto.randomUUID()}:`;
+  const opciones = {
+    rateLimitRedisClient: clienteRedis,
+    rateLimitPrefix,
+    rateLimits: {
+      identity: { limit: 10, windowMs: 60_000 },
+      login: { limit: 1, windowMs: 60_000 }
+    }
+  };
+  const primeraInstancia = await iniciarApp(t, opciones);
+  const segundaInstancia = await iniciarApp(t, opciones);
+  const login = (baseUrl) => fetch(`${baseUrl}/api/v1/identidad/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId
+    },
+    body: JSON.stringify({ email: 'usuario@appurbe.test', password: 'secreto123' })
+  });
+
+  assert.equal((await login(primeraInstancia)).status, 401);
+  const limitado = await login(segundaInstancia);
+  assert.equal(limitado.status, 429);
+  assert.equal(limitado.headers.get('ratelimit-limit'), '1');
+});
+
+test('HTTP rechaza payloads de prototype pollution e inyección en credenciales', async (t) => {
+  const baseUrl = await iniciarApp(t);
+  const registro = await fetch(`${baseUrl}/api/v1/identidad/registro`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{"name":"Usuario Seguro","email":"usuario@appurbe.test","password":"secreto123","__proto__":{"polluted":true}}'
+  });
+  assert.equal(registro.status, 422);
+
+  const correoMalicioso = await fetch(`${baseUrl}/api/v1/identidad/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: "' OR 1=1 --", password: 'secreto123' })
+  });
+  assert.equal(correoMalicioso.status, 422);
+
+  const idConductor = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const perfil = await fetch(`${baseUrl}/api/v1/conductores/perfil`, {
+    method: 'POST',
+    headers: headers(crearToken(idConductor, { roles: ['chofer'] })),
+    body: '{"licenseNumber":"LIC-123","licenseExpiresAt":"2030-01-01","__proto__":{"polluted":true}}'
+  });
+  assert.equal(perfil.status, 422);
+  assert.equal(({}).polluted, undefined);
 });

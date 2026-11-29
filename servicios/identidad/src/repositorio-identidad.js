@@ -1,11 +1,26 @@
 const crypto = require('node:crypto');
+const argon2 = require('argon2');
+const {
+  crearEjecutorIdempotenteMemoria,
+  ejecutarIdempotentePostgres
+} = require('../../../infraestructura/postgres/idempotencia');
 
 class RepositorioIdentidadMemoria {
   constructor() {
     this.usuarios = new Map();
+    this.ejecutarIdempotenteMemoria = crearEjecutorIdempotenteMemoria();
+  }
+
+  async ejecutarIdempotente(opciones) {
+    return this.ejecutarIdempotenteMemoria(opciones);
   }
 
   async guardar(usuario) {
+    if (this.usuarios.has(usuario.email.toLowerCase())) {
+      const error = new Error('El email ya está registrado');
+      error.code = '23505';
+      throw error;
+    }
     this.usuarios.set(usuario.email.toLowerCase(), usuario);
     return usuario;
   }
@@ -17,6 +32,13 @@ class RepositorioIdentidadMemoria {
   async buscarPorId(id) {
     return [...this.usuarios.values()].find((usuario) => usuario.id === id) || null;
   }
+
+  async actualizarHashPassword(email, passwordHash) {
+    const usuario = this.usuarios.get(String(email).trim().toLowerCase());
+    if (!usuario) return false;
+    usuario.passwordHash = passwordHash;
+    return true;
+  }
 }
 
 class RepositorioIdentidadPostgres {
@@ -27,8 +49,12 @@ class RepositorioIdentidadPostgres {
     this.pool = pool;
   }
 
-  async guardar(usuario) {
-    const resultado = await this.pool.query(
+  async ejecutarIdempotente(opciones) {
+    return ejecutarIdempotentePostgres({ pool: this.pool, ...opciones });
+  }
+
+  async guardar(usuario, cliente = this.pool) {
+    const resultado = await cliente.query(
       `INSERT INTO usuarios
         (id, email, nombre, password_hash, activo, rol, permisos)
        VALUES ($1, $2, $3, $4, TRUE, $5, $6)
@@ -45,10 +71,8 @@ class RepositorioIdentidadPostgres {
     return convertirUsuario(resultado.rows[0]);
   }
 
-  async guardarAdministradorInicial(usuario) {
-    const cliente = await this.pool.connect();
-    try {
-      await cliente.query('BEGIN');
+  async guardarAdministradorInicial(usuario, clienteExterno) {
+    const guardar = async (cliente) => {
       await cliente.query(
         "SELECT pg_advisory_xact_lock(hashtext('appurbe:identity-bootstrap-admin'))"
       );
@@ -74,8 +98,17 @@ class RepositorioIdentidadPostgres {
           usuario.permissions
         ]
       );
-      await cliente.query('COMMIT');
       return convertirUsuario(resultado.rows[0]);
+    };
+
+    if (clienteExterno) return guardar(clienteExterno);
+
+    const cliente = await this.pool.connect();
+    try {
+      await cliente.query('BEGIN');
+      const resultado = await guardar(cliente);
+      await cliente.query('COMMIT');
+      return resultado;
     } catch (error) {
       try {
         await cliente.query('ROLLBACK');
@@ -88,8 +121,8 @@ class RepositorioIdentidadPostgres {
     }
   }
 
-  async buscarPorEmail(email) {
-    const resultado = await this.pool.query(
+  async buscarPorEmail(email, cliente = this.pool) {
+    const resultado = await cliente.query(
       `SELECT id, email, nombre, password_hash, activo, rol, permisos
          FROM usuarios
         WHERE email = $1`,
@@ -107,6 +140,14 @@ class RepositorioIdentidadPostgres {
     );
     return convertirUsuario(resultado.rows[0]);
   }
+
+  async actualizarHashPassword(email, passwordHash) {
+    const resultado = await this.pool.query(
+      'UPDATE usuarios SET password_hash = $1 WHERE email = $2',
+      [passwordHash, String(email).trim().toLowerCase()]
+    );
+    return resultado.rowCount === 1;
+  }
 }
 
 function convertirUsuario(fila) {
@@ -122,20 +163,36 @@ function convertirUsuario(fila) {
   };
 }
 
-function hashPassword(password) {
-  if (typeof password !== 'string' || password.length < 8) {
-    throw new Error('La contraseña debe tener al menos 8 caracteres');
+async function hashPassword(password) {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 1024) {
+    throw new Error('La contraseña debe tener entre 8 y 1024 caracteres');
   }
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `scrypt:${salt}:${hash}`;
+  return argon2.hash(password, { type: argon2.argon2id });
 }
 
-function verificarPassword(password, passwordHash) {
-  if (!passwordHash?.startsWith('scrypt:')) return false;
-  const [, salt, hash] = passwordHash.split(':');
-  const calculado = crypto.scryptSync(password, salt, 64).toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(calculado, 'hex'));
+function verificarHashScrypt(password, passwordHash) {
+  const coincidencia = /^scrypt:([a-f0-9]{32}):([a-f0-9]{128})$/i.exec(passwordHash);
+  if (!coincidencia) return false;
+  const [, salt, hash] = coincidencia;
+  const esperado = Buffer.from(hash, 'hex');
+  const calculado = crypto.scryptSync(password, salt, 64);
+  return esperado.length === calculado.length &&
+    crypto.timingSafeEqual(esperado, calculado);
+}
+
+async function verificarPassword(password, passwordHash) {
+  if (typeof password !== 'string' || password.length > 1024 ||
+      typeof passwordHash !== 'string') return false;
+  if (passwordHash.startsWith('scrypt:')) {
+    return verificarHashScrypt(password, passwordHash);
+  }
+  if (!passwordHash.startsWith('$argon2id$')) return false;
+  try {
+    return await argon2.verify(passwordHash, password);
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
 }
 
 module.exports = {

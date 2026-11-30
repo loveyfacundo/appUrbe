@@ -1,4 +1,14 @@
-export const EMPTY_LOCATION = { latitude: '', longitude: '', address: '' };
+export const EMPTY_LOCATION = { latitude: -27.4514, longitude: -58.9866, address: 'Plaza 25 de Mayo, Resistencia' };
+export const RESISTENCIA_PRESETS = [
+  { label: 'Plaza 25 de Mayo (Centro)', address: 'Plaza 25 de Mayo, Resistencia', latitude: -27.4514, longitude: -58.9866 },
+  { label: 'UTN FRRe (French 414)', address: 'French 414, Resistencia, Chaco', latitude: -27.4428, longitude: -58.9792 },
+  { label: 'UNNE Campus Resistencia (Las Heras)', address: 'Av. Las Heras 727, Resistencia', latitude: -27.4647, longitude: -58.9795 },
+  { label: 'Shopping Sarmiento', address: 'Av. Sarmiento 2600, Resistencia', latitude: -27.4278, longitude: -58.9664 },
+  { label: 'Aeropuerto Resistencia', address: 'Ruta 11 Km 1003.5, Resistencia', latitude: -27.4485, longitude: -59.0558 },
+  { label: 'Terminal de Ómnibus', address: 'Av. Mac Lean y Av. Malvinas Argentinas', latitude: -27.4655, longitude: -59.0061 },
+  { label: 'Domo del Centenario', address: 'Av. de los Inmigrantes 300, Resistencia', latitude: -27.4372, longitude: -58.9748 },
+  { label: 'Parque de la Democracia', address: 'Av. Sarmiento 2200, Resistencia', latitude: -27.4326, longitude: -58.9692 }
+];
 export const TRIP_STEPS = [
   ['REQUESTED', 'Solicitado'],
   ['ASSIGNED', 'Chofer asignado'],

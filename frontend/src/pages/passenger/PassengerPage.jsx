@@ -2,11 +2,11 @@ import { useState } from 'react';
 import Field from '../../components/Field.jsx';
 import { CopyButton, Guidance, LocationField, TripCard } from '../../components/trips/TripComponents.jsx';
 import { request } from '../../services/api.js';
-import { dateLabel, EMPTY_LOCATION, money } from '../../utils/trips.js';
+import { dateLabel, EMPTY_LOCATION, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
 
 export default function PassengerPage({ session, notify, trip, setTrip, setActiveTrip, loadTrip, quote, setQuote }) {
-  const [origin, setOrigin] = useState({ ...EMPTY_LOCATION });
-  const [destination, setDestination] = useState({ ...EMPTY_LOCATION });
+  const [origin, setOrigin] = useState({ ...RESISTENCIA_PRESETS[1] }); // UTN FRRe por defecto
+  const [destination, setDestination] = useState({ ...RESISTENCIA_PRESETS[0] }); // Plaza 25 de Mayo por defecto
   const [busy, setBusy] = useState(false);
 
   function updatePoint(setPoint, key, value) {
@@ -18,18 +18,29 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
     event.preventDefault();
     setBusy(true);
     try {
+      const cleanOrigin = {
+        address: origin.address,
+        latitude: Number(origin.latitude),
+        longitude: Number(origin.longitude)
+      };
+      const cleanDestination = {
+        address: destination.address,
+        latitude: Number(destination.latitude),
+        longitude: Number(destination.longitude)
+      };
+
       const estimate = await request('/api/v1/tarifas/estimacion', {
         method: 'POST',
         token: session.accessToken,
         body: {
-          origin: { ...origin, latitude: Number(origin.latitude), longitude: Number(origin.longitude) },
-          destination: { ...destination, latitude: Number(destination.latitude), longitude: Number(destination.longitude) }
+          origin: cleanOrigin,
+          destination: cleanDestination
         }
       });
       setQuote({
         ...estimate,
-        origin: { ...origin, latitude: Number(origin.latitude), longitude: Number(origin.longitude) },
-        destination: { ...destination, latitude: Number(destination.latitude), longitude: Number(destination.longitude) }
+        origin: cleanOrigin,
+        destination: cleanDestination
       });
       notify('Estimación calculada correctamente.');
     } catch (error) {
@@ -43,9 +54,20 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
     if (!quote) return;
     setBusy(true);
     try {
+      const cleanOrigin = {
+        address: quote.origin.address,
+        latitude: Number(quote.origin.latitude),
+        longitude: Number(quote.origin.longitude)
+      };
+      const cleanDestination = {
+        address: quote.destination.address,
+        latitude: Number(quote.destination.latitude),
+        longitude: Number(quote.destination.longitude)
+      };
+
       const result = await request('/api/v1/viajes', {
         method: 'POST', token: session.accessToken,
-        body: { origin: quote.origin, destination: quote.destination, scheduledAt: null }
+        body: { origin: cleanOrigin, destination: cleanDestination, scheduledAt: null }
       });
       setActiveTrip(result);
       setQuote(null);
@@ -79,6 +101,27 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
           <div className="location-fields">
             <LocationField type="origin" label="Punto de partida" point={origin} onChange={(key, value) => updatePoint(setOrigin, key, value)} />
             <LocationField type="destination" label="¿A dónde vamos?" point={destination} onChange={(key, value) => updatePoint(setDestination, key, value)} />
+          </div>
+          <div style={{ margin: '10px 0 14px' }}>
+            <span style={{ fontSize: '12px', color: '#8fa0b5', display: 'block', marginBottom: '6px' }}>Lugares frecuentes de Resistencia:</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {RESISTENCIA_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  style={{
+                    background: '#1a2738', border: '1px solid #2d425c', borderRadius: '14px',
+                    padding: '4px 10px', fontSize: '11px', color: '#c7d5e4', cursor: 'pointer'
+                  }}
+                  onClick={() => {
+                    setDestination({ ...p });
+                    setQuote(null);
+                  }}
+                >
+                  📍 {p.label}
+                </button>
+              ))}
+            </div>
           </div>
           <button className="inline-action location-action" type="button" onClick={useLocation}>◎ Usar mi ubicación actual</button>
           {quote && <><div className="fare-box"><span>Estimación del viaje</span><strong className="fare-amount">{money(quote.amount, quote.currency)}</strong></div><p className="fare-footnote">Estimación válida hasta {dateLabel(quote.expiresAt)}. El monto final puede variar según el recorrido real.</p></>}

@@ -56,6 +56,7 @@ if (-not $infraestructuraLista) {
 
 Write-Information 'Ejecutando suite completa (unitarias e integración)...' -InformationAction Continue
 node --test `
+  servicios/configuracion/tests/entorno.test.js `
   servicios/identidad/tests/identidad-flota.test.js `
   servicios/viajes/tests/viaje.test.js `
   servicios/viajes/tests/casos-uso.test.js `

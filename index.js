@@ -1,3 +1,13 @@
+const { cargarArchivoEntorno, validarEntorno } = require('./servicios/configuracion/entorno');
+
+cargarArchivoEntorno();
+try {
+    validarEntorno();
+} catch (error) {
+    console.error(error.message);
+    process.exit(1);
+}
+
 const { iniciarTelemetria } = require('./observabilidad/opentelemetry');
 const cerrarTelemetria = iniciarTelemetria();
 const express = require('express');

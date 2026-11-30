@@ -10,6 +10,7 @@
     "start": "node index.js",
     "dev": "vite --config frontend/vite.config.js --host 0.0.0.0",
     "build": "vite build --config frontend/vite.config.js",
+    "setup:local": "node scripts/preparar-entorno-local.js",
     "setup": "node scripts/setup.js",
     "lint": "eslint index.js scripts infraestructura observabilidad servicios tests",
     "verify:config": "node scripts/verify-config.js",
@@ -43,6 +44,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
+    "maplibre-gl": "^6.20.0",
     "pg": "^8.23.1",
     "rate-limit-redis": "^6.0.2",
     "redis": "^6.3.1"

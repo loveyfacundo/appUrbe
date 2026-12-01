@@ -76,7 +76,7 @@ test('usa Argon2id para nuevas contraseñas y migra hashes scrypt al iniciar ses
     role: 'pasajero'
   });
   const hashNuevo = repositorio.usuarios.get(registrada.user.email).passwordHash;
-  assert.match(hashNuevo, /^\$argon2id\$/);
+  assert.match(hashNuevo, /^\$argon2id\$v=19\$m=65536,t=3,p=4\$/);
   assert.equal(await verificarPassword('secreto123', hashNuevo), true);
 
   const salt = crypto.randomBytes(16).toString('hex');

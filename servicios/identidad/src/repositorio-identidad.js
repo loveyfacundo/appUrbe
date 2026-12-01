@@ -167,7 +167,12 @@ async function hashPassword(password) {
   if (typeof password !== 'string' || password.length < 8 || password.length > 1024) {
     throw new Error('La contraseña debe tener entre 8 y 1024 caracteres');
   }
-  return argon2.hash(password, { type: argon2.argon2id });
+  return argon2.hash(password, {
+    type: argon2.argon2id,
+    memoryCost: 65536,
+    timeCost: 3,
+    parallelism: 4
+  });
 }
 
 function verificarHashScrypt(password, passwordHash) {

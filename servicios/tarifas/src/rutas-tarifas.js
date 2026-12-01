@@ -1,9 +1,10 @@
 const express = require('express');
 const { validarSolicitudViaje } = require('../../viajes/src/infra/http/validadores/viajes');
 
-function crearRutasTarifas({ cotizador, autenticar }) {
+function crearRutasTarifas({ cotizador, autenticar, limitarOperaciones }) {
   const router = express.Router();
   router.use(autenticar);
+  if (limitarOperaciones) router.use(limitarOperaciones);
   router.post('/estimacion', (req, res) => {
     validarSolicitudViaje({
       origin: req.body.origin,

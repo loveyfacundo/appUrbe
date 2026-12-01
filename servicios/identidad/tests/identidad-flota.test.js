@@ -14,6 +14,7 @@ const {
   RepositorioFlotaPostgres
 } = require('../../conductores/src/repositorio-flota');
 const { aplicarMigraciones } = require('../../viajes/src/infra/db/aplicar-migraciones');
+const { crearModuloViajes } = require('../../viajes/src/composicion');
 const {
   ErrorDeValidacion,
   ConflictoDeEstado,
@@ -411,8 +412,9 @@ test('el servidor usa PostgreSQL para registrar y autenticar usuarios', {
   const { crearServidor } = require('../../viajes/src/servidor');
   const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
   let userId;
+  const modulo = crearModuloViajes({ pool });
   const composicion = crearComposicionServidor({
-    modulo: { pool },
+    modulo,
     secret,
     verificadorPostgres: { verificar: async () => {} }
   });

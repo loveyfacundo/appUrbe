@@ -33,6 +33,10 @@ class RepositorioIdentidadMemoria {
     return [...this.usuarios.values()].find((usuario) => usuario.id === id) || null;
   }
 
+  async buscarNombrePorId(id) {
+    return (await this.buscarPorId(id))?.name || null;
+  }
+
   async actualizarHashPassword(email, passwordHash) {
     const usuario = this.usuarios.get(String(email).trim().toLowerCase());
     if (!usuario) return false;
@@ -139,6 +143,14 @@ class RepositorioIdentidadPostgres {
       [id]
     );
     return convertirUsuario(resultado.rows[0]);
+  }
+
+  async buscarNombrePorId(id) {
+    const resultado = await this.pool.query(
+      'SELECT nombre FROM usuarios WHERE id = $1',
+      [id]
+    );
+    return resultado.rows[0]?.nombre || null;
   }
 
   async actualizarHashPassword(email, passwordHash) {

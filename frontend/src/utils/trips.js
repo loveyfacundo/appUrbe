@@ -11,6 +11,7 @@ export const RESISTENCIA_PRESETS = [
 ];
 export const TRIP_STEPS = [
   ['REQUESTED', 'Solicitado'],
+  ['DISPATCHING', 'Buscando chofer'],
   ['ASSIGNED', 'Chofer asignado'],
   ['DRIVER_ARRIVING', 'En camino'],
   ['IN_PROGRESS', 'En viaje'],
@@ -20,6 +21,19 @@ export const TERMINAL_STATUSES = new Set([
   'COMPLETED', 'NO_DRIVERS_AVAILABLE', 'CANCELLED', 'CANCELLED_BY_PASSENGER',
   'CANCELLED_BY_DRIVER', 'CANCELLED_BY_OPERATOR'
 ]);
+
+export function hasValidLocation(point) {
+  if (!point || typeof point.address !== 'string' || !point.address.trim()) return false;
+  const latitude = coordinateValue(point.latitude);
+  const longitude = coordinateValue(point.longitude);
+  return latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+}
+
+function coordinateValue(value) {
+  if (value === '' || value === null || value === undefined) return NaN;
+  const coordinate = Number(value);
+  return Number.isFinite(coordinate) ? coordinate : NaN;
+}
 
 export function money(amount, currency = 'ARS') {
   return new Intl.NumberFormat('es-AR', {

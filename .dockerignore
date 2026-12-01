@@ -11,6 +11,7 @@ images
 infraestructura/*
 !infraestructura/postgres/
 infraestructura/postgres/*
+!infraestructura/postgres/idempotencia.js
 !infraestructura/postgres/migrations/
 infraestructura/postgres/migrations/*
 !infraestructura/postgres/migrations/*.sql

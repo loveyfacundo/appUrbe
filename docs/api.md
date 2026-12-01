@@ -60,9 +60,11 @@ servidor.
 |---|---|---|
 | POST | `/api/v1/viajes` | Pasajero |
 | GET | `/api/v1/viajes/:tripId` | Pasajero dueño, chofer asignado u operador |
-| GET | `/api/v1/viajes/:tripId/ubicacion` | Pasajero dueño o chofer asignado |
+| GET | `/api/v1/viajes/:tripId/ubicacion` | Pasajero dueño |
 | GET | `/api/v1/viajes/:tripId/seguimiento` | Pasajero dueño o chofer asignado |
 | GET | `/api/v1/viajes/:tripId/seguimiento/eventos` | Pasajero dueño o chofer asignado, SSE |
+| GET | `/api/v1/viajes/ofertas/actual` | Chofer |
+| POST | `/api/v1/viajes/:tripId/oferta` | Chofer destinatario |
 | POST | `/api/v1/viajes/:tripId/asignacion` | Chofer |
 | POST | `/api/v1/viajes/:tripId/cancelacion` | Pasajero, chofer asignado u operador |
 | PATCH | `/api/v1/viajes/:tripId/estado` | Chofer asignado u operador autorizado |
@@ -106,6 +108,28 @@ Ejemplo de actualización de estado:
 }
 ```
 
+Respuesta a una oferta:
+
+```json
+{
+  "accept": true
+}
+```
+
+Los viajes nuevos se ofrecen automáticamente a conductores disponibles. La
+oferta actual incluye el punto de recogida y el destino; el conductor no tiene
+que ingresar el ID del viaje. Incluye la tarifa estimada calculada por el
+servidor y el nombre completo del pasajero. El precio enviado por el navegador
+no se considera autoritativo.
+
+Los contratos de viaje devuelven `estimatedAmount` y `currency`; al completar
+el recorrido también devuelven `finalAmount`. Los historiales incluyen el
+monto por viaje y el nombre de la otra persona. Cuando hay un chofer asignado,
+el pasajero también recibe `driverName` y, durante el viaje activo, `vehicle`
+(marca, modelo, año y patente). El acceso a estos datos sigue limitado a los participantes
+autorizados del viaje. El total del historial suma únicamente viajes completados
+con monto final registrado.
+
 ## Estados y códigos comunes
 
 Estados: `REQUESTED`, `DISPATCHING`, `ASSIGNED`, `DRIVER_ARRIVING`,
@@ -125,6 +149,11 @@ Estados: `REQUESTED`, `DISPATCHING`, `ASSIGNED`, `DRIVER_ARRIVING`,
 | `429` | Límite de solicitudes excedido |
 | `503` | Dependencia o servicio no disponible |
 
+Los límites se cuentan por minuto y por usuario autenticado, separados entre
+viajes, flota y cotizaciones. Viajes y flota permiten 120 solicitudes por
+minuto; cotizaciones, 60. No hay un límite diario por chofer y la actividad de
+un usuario no consume el cupo de otro.
+
 La cancelación usa una clave de idempotencia única por intención. Reutilizar la
 misma clave con otro viaje o motivo se rechaza.
 
@@ -139,3 +168,6 @@ se corta, el cliente debe volver a conectarse y recibe nuevamente una
 instantánea antes de continuar con actualizaciones.
 
 Solo el pasajero dueño y el chofer asignado pueden recibir el seguimiento.
+El mapa del chofer muestra el punto de recogida indicado por el pasajero y la
+ubicación en vivo del propio chofer. La ubicación actual del pasajero no se
+transmite.

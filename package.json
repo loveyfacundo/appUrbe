@@ -11,6 +11,7 @@
     "dev": "vite --config frontend/vite.config.js --host 0.0.0.0",
     "build": "vite build --config frontend/vite.config.js",
     "setup": "node scripts/setup.js",
+    "verify:demo": "node scripts/verify-demo.js",
     "lint": "eslint index.js scripts infraestructura observabilidad servicios tests",
     "verify:config": "node scripts/verify-config.js",
     "verify:clone": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-clone.ps1",

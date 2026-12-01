@@ -1,0 +1,97 @@
+@baseUrl = http://localhost:3000
+@passengerEmail = pasajero.demo@appurbe.test
+@passengerPassword = Demo1234
+@driverEmail = chofer.demo@appurbe.test
+@driverId = 22222222-2222-4222-8222-222222222222
+
+### Iniciar sesión como pasajero demo
+# @name loginPasajero
+POST {{baseUrl}}/api/v1/identidad/login
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+
+{
+  "email": "{{passengerEmail}}",
+  "password": "{{passengerPassword}}"
+}
+
+### Iniciar sesión como chofer demo
+# @name loginChofer
+POST {{baseUrl}}/api/v1/identidad/login
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+
+{
+  "email": "{{driverEmail}}",
+  "password": "{{passengerPassword}}"
+}
+
+### Informar ubicación del chofer antes del despacho
+POST {{baseUrl}}/api/v1/flota/{{driverId}}/ubicacion
+Authorization: Bearer {{loginChofer.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+Idempotency-Key: {{$guid}}
+
+{
+  "latitude": -27.451,
+  "longitude": -58.986,
+  "accuracyMeters": 10
+}
+
+### Cotizar el viaje
+POST {{baseUrl}}/api/v1/tarifas/estimacion
+Authorization: Bearer {{loginPasajero.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+
+{
+  "origin": {
+    "latitude": -27.451,
+    "longitude": -58.986,
+    "address": "Plaza 25 de Mayo, Resistencia, Chaco"
+  },
+  "destination": {
+    "latitude": -27.438,
+    "longitude": -58.968,
+    "address": "Parque 2 de Febrero, Resistencia, Chaco"
+  }
+}
+
+### Solicitar el viaje
+# @name crearViaje
+POST {{baseUrl}}/api/v1/viajes
+Authorization: Bearer {{loginPasajero.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+Idempotency-Key: {{$guid}}
+
+{
+  "origin": {
+    "latitude": -27.451,
+    "longitude": -58.986,
+    "address": "Plaza 25 de Mayo, Resistencia, Chaco"
+  },
+  "destination": {
+    "latitude": -27.438,
+    "longitude": -58.968,
+    "address": "Parque 2 de Febrero, Resistencia, Chaco"
+  },
+  "scheduledAt": null
+}
+
+### Consultar el viaje creado
+GET {{baseUrl}}/api/v1/viajes/{{crearViaje.response.body.$.id}}
+Authorization: Bearer {{loginPasajero.response.body.$.accessToken}}
+X-Correlation-Id: {{$guid}}
+
+### Cancelar el viaje creado
+POST {{baseUrl}}/api/v1/viajes/{{crearViaje.response.body.$.id}}/cancelacion
+Authorization: Bearer {{loginPasajero.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+Idempotency-Key: {{$guid}}
+
+{
+  "reason": "Prueba de la colección de API"
+}

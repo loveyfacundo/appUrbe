@@ -1,136 +1,332 @@
 const { ESTADOS } = require('../../viajes/src/dominio/entidades/viaje');
-const { DependenciaNoDisponible, ConflictoDeEstado } = require('../../viajes/src/dominio/errores/errores');
+const {
+  DependenciaNoDisponible,
+  ConflictoDeEstado
+} = require('../../viajes/src/dominio/errores/errores');
+const { RepositorioOfertasMemoria } = require('./repositorio-ofertas-memoria');
+const { logger } = require('../../../observabilidad/logger-json');
 
 class GestorOfertas {
   constructor({
     repositorioViajes,
+    repositorioOfertas = new RepositorioOfertasMemoria(),
     buscadorConductores,
     ttlMs = Number(process.env.OFFER_TTL_SECONDS ?? 20) * 1000,
     temporizador = setTimeout,
     cancelarTemporizador = clearTimeout,
     reloj = () => Date.now(),
-    alFallarVencimiento = (error) => console.error('No se pudo procesar el vencimiento de una oferta', error)
+    alFallarVencimiento = (error) => logger.error('assignment.offer.expiration.failed', error)
   }) {
     if (!Number.isInteger(ttlMs) || ttlMs < 15000 || ttlMs > 30000) {
       throw new RangeError('El plazo de oferta debe estar entre 15000 y 30000 milisegundos');
     }
     this.repositorioViajes = repositorioViajes;
+    this.repositorioOfertas = repositorioOfertas;
+    this.repositorioViajes?.configurarRepositorioOfertas?.(repositorioOfertas);
     this.buscadorConductores = buscadorConductores;
     this.ttlMs = ttlMs;
     this.temporizador = temporizador;
     this.cancelarTemporizador = cancelarTemporizador;
     this.reloj = reloj;
     this.alFallarVencimiento = alFallarVencimiento;
-    this.ofertasActivas = new Map();
+    this.temporizadores = new Map();
+    this.respuestasIdempotentes = new Map();
+    this.iniciosEnCurso = new Map();
+    this.procesamientoEnCurso = null;
   }
 
-  async iniciar({ identificadorViaje, candidatos = null }) {
-    const viaje = await this.repositorioViajes.buscarPorId(identificadorViaje);
+  async iniciarProcesador() {
+    await this.procesarVencidas();
+  }
+
+  iniciar({ identificadorViaje, candidatos = null }) {
+    const inicioExistente = this.iniciosEnCurso.get(identificadorViaje);
+    if (inicioExistente) return inicioExistente;
+    const inicio = this._iniciar({ identificadorViaje, candidatos }).finally(() => {
+      this.iniciosEnCurso.delete(identificadorViaje);
+    });
+    this.iniciosEnCurso.set(identificadorViaje, inicio);
+    return inicio;
+  }
+
+  async _iniciar({ identificadorViaje, candidatos }) {
+    let viaje = await this.repositorioViajes.buscarPorId(identificadorViaje);
     if (!viaje) throw new ConflictoDeEstado('El viaje no existe');
     if (![ESTADOS.SOLICITADO, ESTADOS.DESPACHANDO].includes(viaje.estado)) {
-      throw new ConflictoDeEstado('El viaje no admite despacho');
+      await this.repositorioOfertas.cancelar(identificadorViaje);
+      this._cancelarTemporizador(identificadorViaje);
+      return { tripId: identificadorViaje, status: viaje.estado, offer: null };
     }
+
+    await this.procesarVencidas();
+    let oferta = await this.repositorioOfertas.obtener(identificadorViaje);
+    if (oferta?.estado === 'ACTIVE') {
+      if (oferta.venceEnMs <= this.reloj()) {
+        await this.procesarVencidas();
+        oferta = await this.repositorioOfertas.obtener(identificadorViaje);
+      }
+      if (oferta?.estado === 'ACTIVE') {
+        this._programarVencimiento(oferta);
+        return this._respuestaOferta(identificadorViaje, oferta);
+      }
+    }
+    if (oferta?.estado === 'EXHAUSTED') {
+      const actualizado = await this._marcarSinConductores(viaje);
+      return { tripId: identificadorViaje, status: actualizado.estado, offer: null };
+    }
+    if (oferta && oferta.estado !== 'CANCELLED') {
+      return { tripId: identificadorViaje, status: viaje.estado, offer: null };
+    }
+
     let conductores;
     try {
       conductores = candidatos || await this.buscadorConductores({ viaje });
     } catch (error) {
       throw new DependenciaNoDisponible('No se pudo consultar conductores disponibles');
     }
-    if (!Array.isArray(conductores) || conductores.length === 0) {
-      await this._marcarSinConductores(viaje);
-      return { tripId: identificadorViaje, status: ESTADOS.SIN_CONDUCTOR, offer: null };
+    if (!Array.isArray(conductores)) {
+      throw new TypeError('buscadorConductores debe devolver una lista');
+    }
+    if (conductores.some((conductor) => !conductor || typeof conductor.id !== 'string')) {
+      throw new TypeError('Cada candidato debe incluir un identificador de conductor');
+    }
+    if (conductores.length === 0) {
+      const actualizado = await this.repositorioViajes.marcarSinConductor(identificadorViaje);
+      return { tripId: identificadorViaje, status: actualizado.estado, offer: null };
     }
     if (viaje.estado === ESTADOS.SOLICITADO) {
-      viaje.despachar();
-      await this.repositorioViajes.guardar(viaje);
+      viaje = await this.repositorioViajes.iniciarDespacho(identificadorViaje);
     }
-    return this._ofrecerAlSiguiente(viaje, conductores, 0);
+    if (viaje.estado !== ESTADOS.DESPACHANDO) {
+      return { tripId: identificadorViaje, status: viaje.estado, offer: null };
+    }
+    oferta = await this.repositorioOfertas.crear({
+      identificadorViaje,
+      candidatos: conductores,
+      ttlMs: this.ttlMs
+    });
+    this._programarVencimiento(oferta);
+    return this._respuestaOferta(identificadorViaje, oferta);
   }
 
-  async responder({ identificadorViaje, conductorId, aceptar }) {
+  async responder({
+    identificadorViaje,
+    conductorId,
+    aceptar,
+    asignarConductor,
+    claveIdempotencia
+  }) {
     const viaje = await this.repositorioViajes.buscarPorId(identificadorViaje);
     if (!viaje) throw new ConflictoDeEstado('El viaje no existe');
     if (typeof aceptar !== 'boolean') {
       throw new ConflictoDeEstado('La respuesta a la oferta debe ser aceptar o rechazar');
     }
-    const oferta = this.ofertasActivas.get(identificadorViaje);
-    if (!oferta) throw new ConflictoDeEstado('No hay una oferta activa para este viaje');
-    if (oferta.candidatos[oferta.indice].id !== conductorId) {
+    const huella = JSON.stringify({ identificadorViaje, aceptar });
+    const respuestaAnterior = this._buscarRespuestaIdempotente(
+      claveIdempotencia,
+      conductorId,
+      huella
+    );
+    if (respuestaAnterior) return respuestaAnterior;
+
+    let oferta = await this.repositorioOfertas.obtener(identificadorViaje);
+    if (!oferta || oferta.estado !== 'ACTIVE') {
+      throw new ConflictoDeEstado('No hay una oferta activa para este viaje');
+    }
+    if (oferta.candidatos[oferta.indice]?.id !== conductorId) {
       throw new ConflictoDeEstado('La oferta no corresponde al conductor');
     }
-    if (this.reloj() >= oferta.expiresAtMs) {
-      await this._expirar(identificadorViaje, oferta);
+    if (oferta.venceEnMs <= this.reloj()) {
+      await this.procesarVencidas();
       throw new ConflictoDeEstado('La oferta venció');
     }
     if (viaje.estado !== ESTADOS.DESPACHANDO) {
-      this._cancelarOferta(identificadorViaje, oferta);
+      await this.repositorioOfertas.cancelar(identificadorViaje);
+      this._cancelarTemporizador(identificadorViaje);
       throw new ConflictoDeEstado('El viaje ya no admite respuestas a ofertas');
     }
 
     if (aceptar) {
-      this._cancelarOferta(identificadorViaje, oferta);
-      viaje.asignar(conductorId);
-      await this.repositorioViajes.guardar(viaje);
-      return { tripId: identificadorViaje, status: viaje.estado, driverId: conductorId };
-    }
-    this._cancelarOferta(identificadorViaje, oferta);
-    return this._ofrecerAlSiguiente(viaje, oferta.candidatos, oferta.indice + 1);
-  }
-
-  _cancelarOferta(identificadorViaje, oferta) {
-    if (this.ofertasActivas.get(identificadorViaje) !== oferta) return;
-    this.ofertasActivas.delete(identificadorViaje);
-    if (oferta.temporizador !== undefined) {
-      this.cancelarTemporizador(oferta.temporizador);
-    }
-  }
-
-  _programarVencimiento(identificadorViaje, oferta) {
-    oferta.temporizador = this.temporizador(() => {
-      return this._expirar(identificadorViaje, oferta).catch(this.alFallarVencimiento);
-    }, Math.max(0, oferta.expiresAtMs - this.reloj()));
-  }
-
-  async _expirar(identificadorViaje, oferta) {
-    if (this.ofertasActivas.get(identificadorViaje) !== oferta) return;
-    const restanteMs = oferta.expiresAtMs - this.reloj();
-    if (restanteMs > 0) {
-      this._programarVencimiento(identificadorViaje, oferta);
-      return;
+      const resultado = asignarConductor
+        ? await asignarConductor()
+        : await this._asignarConductorEnRepositorio(viaje, conductorId);
+      this._cancelarTemporizador(identificadorViaje);
+      return this._guardarRespuestaIdempotente(
+        claveIdempotencia,
+        conductorId,
+        huella,
+        resultado
+      );
     }
 
-    this._cancelarOferta(identificadorViaje, oferta);
-    const viaje = await this.repositorioViajes.buscarPorId(identificadorViaje);
-    if (!viaje || viaje.estado !== ESTADOS.DESPACHANDO) return;
-    await this._ofrecerAlSiguiente(viaje, oferta.candidatos, oferta.indice + 1);
+    oferta = await this.repositorioOfertas.rechazar({
+      identificadorViaje,
+      conductorId,
+      ttlMs: this.ttlMs
+    });
+    if (oferta.estado === 'EXHAUSTED') {
+      const actualizado = await this._marcarSinConductores(viaje);
+      const resultado = {
+        tripId: identificadorViaje,
+        status: actualizado.estado,
+        offer: null
+      };
+      return this._guardarRespuestaIdempotente(
+        claveIdempotencia,
+        conductorId,
+        huella,
+        resultado
+      );
+    }
+    this._programarVencimiento(oferta);
+    const resultado = { tripId: identificadorViaje, status: ESTADOS.DESPACHANDO };
+    return this._guardarRespuestaIdempotente(
+      claveIdempotencia,
+      conductorId,
+      huella,
+      resultado
+    );
   }
 
-  async _ofrecerAlSiguiente(viaje, conductores, indice) {
-    if (indice >= conductores.length) {
-      this.ofertasActivas.delete(viaje.identificador);
-      await this._marcarSinConductores(viaje);
-      return { tripId: viaje.identificador, status: ESTADOS.SIN_CONDUCTOR, offer: null };
+  async _asignarConductorEnRepositorio(viaje, conductorId) {
+    const asignado = await this.repositorioViajes.asignarConductor({
+      identificadorViaje: viaje.identificador,
+      conductorId,
+      requiereOferta: true
+    });
+    return { tripId: viaje.identificador, status: asignado.estado, driverId: conductorId };
+  }
+
+  _buscarRespuestaIdempotente(claveIdempotencia, conductorId, huella) {
+    if (!claveIdempotencia) return null;
+    const clave = `${conductorId}:${claveIdempotencia}`;
+    const anterior = this.respuestasIdempotentes.get(clave);
+    if (!anterior) return null;
+    if (anterior.expiraEnMs <= this.reloj()) {
+      this.respuestasIdempotentes.delete(clave);
+      return null;
     }
-    const conductor = conductores[indice];
-    const expiresAtMs = this.reloj() + this.ttlMs;
-    const oferta = { candidatos: conductores, indice, expiresAtMs };
-    this.ofertasActivas.set(viaje.identificador, oferta);
-    this._programarVencimiento(viaje.identificador, oferta);
-    return {
-      tripId: viaje.identificador,
-      status: ESTADOS.DESPACHANDO,
-      offer: {
-        driverId: conductor.id,
-        expiresAt: new Date(expiresAtMs).toISOString(),
-        ttlSeconds: Math.ceil(this.ttlMs / 1000)
+    if (anterior.huella !== huella) {
+      throw new ConflictoDeEstado('La clave de idempotencia ya fue utilizada por otra respuesta');
+    }
+    return structuredClone(anterior.respuesta);
+  }
+
+  _guardarRespuestaIdempotente(claveIdempotencia, conductorId, huella, respuesta) {
+    if (!claveIdempotencia) return respuesta;
+    this.respuestasIdempotentes.set(`${conductorId}:${claveIdempotencia}`, {
+      huella,
+      respuesta: structuredClone(respuesta),
+      expiraEnMs: this.reloj() + 24 * 60 * 60 * 1000
+    });
+    return respuesta;
+  }
+
+  async listarParaConductor(conductorId) {
+    await this.procesarVencidas();
+    const ofertas = await this.repositorioOfertas.listarParaConductor(conductorId);
+    const respuesta = [];
+    for (const oferta of ofertas) {
+      const viaje = oferta.viaje ||
+        await this.repositorioViajes.buscarPorId(oferta.identificadorViaje);
+      if (!viaje || viaje.estado !== ESTADOS.DESPACHANDO) {
+        await this.repositorioOfertas.cancelar(oferta.identificadorViaje);
+        this._cancelarTemporizador(oferta.identificadorViaje);
+        continue;
       }
-    };
+      const conductor = oferta.candidatos[oferta.indice];
+      respuesta.push({
+        tripId: oferta.identificadorViaje,
+        expiresAt: new Date(oferta.venceEnMs).toISOString(),
+        ttlSeconds: Math.ceil((oferta.venceEnMs - this.reloj()) / 1000),
+        distanceMeters: conductor.distanceMeters,
+        origin: {
+          latitude: viaje.origen.latitud,
+          longitude: viaje.origen.longitud,
+          address: viaje.origen.direccion
+        },
+        destination: {
+          latitude: viaje.destino.latitud,
+          longitude: viaje.destino.longitud,
+          address: viaje.destino.direccion
+        }
+      });
+    }
+    return respuesta;
+  }
+
+  async tieneOfertaActiva(identificadorViaje) {
+    const oferta = await this.repositorioOfertas.obtener(identificadorViaje);
+    return oferta?.estado === 'ACTIVE' && oferta.venceEnMs > this.reloj();
+  }
+
+  cerrar() {
+    for (const temporizador of this.temporizadores.values()) {
+      this.cancelarTemporizador(temporizador);
+    }
+    this.temporizadores.clear();
+    this.respuestasIdempotentes.clear();
+  }
+
+  _cancelarTemporizador(identificadorViaje) {
+    const temporizador = this.temporizadores.get(identificadorViaje);
+    if (temporizador === undefined) return;
+    this.cancelarTemporizador(temporizador);
+    this.temporizadores.delete(identificadorViaje);
+  }
+
+  _programarVencimiento(oferta) {
+    this._cancelarTemporizador(oferta.identificadorViaje);
+    const temporizador = this.temporizador(() => {
+      this.temporizadores.delete(oferta.identificadorViaje);
+      return this.procesarVencidas().catch(this.alFallarVencimiento);
+    }, Math.max(0, oferta.venceEnMs - this.reloj()));
+    temporizador.unref?.();
+    this.temporizadores.set(oferta.identificadorViaje, temporizador);
+  }
+
+  async _programarActivas() {
+    for (const oferta of await this.repositorioOfertas.listarActivas()) {
+      this._programarVencimiento(oferta);
+    }
+  }
+
+  async procesarVencidas() {
+    if (this.procesamientoEnCurso) return this.procesamientoEnCurso;
+    this.procesamientoEnCurso = this._procesarVencidas().finally(() => {
+      this.procesamientoEnCurso = null;
+    });
+    return this.procesamientoEnCurso;
+  }
+
+  async _procesarVencidas() {
+    await this.repositorioOfertas.procesarVencidas({
+      ttlMs: this.ttlMs
+    });
+    for (const identificadorViaje of await this.repositorioOfertas.listarAgotadas()) {
+      const viaje = await this.repositorioViajes.buscarPorId(identificadorViaje);
+      if (viaje?.estado === ESTADOS.DESPACHANDO) {
+        await this._marcarSinConductores(viaje);
+      }
+    }
+    await this._programarActivas();
   }
 
   async _marcarSinConductores(viaje) {
-    if (viaje.estado === ESTADOS.SOLICITADO) viaje.despachar();
-    viaje.marcarSinConductor();
-    await this.repositorioViajes.guardar(viaje);
+    return this.repositorioViajes.marcarSinConductor(viaje.identificador);
+  }
+
+  _respuestaOferta(identificadorViaje, oferta) {
+    const conductor = oferta.candidatos[oferta.indice];
+    return {
+      tripId: identificadorViaje,
+      status: ESTADOS.DESPACHANDO,
+      offer: {
+        driverId: conductor.id,
+        expiresAt: new Date(oferta.venceEnMs).toISOString(),
+        ttlSeconds: Math.ceil((oferta.venceEnMs - this.reloj()) / 1000)
+      }
+    };
   }
 }
 

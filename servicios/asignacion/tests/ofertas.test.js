@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { GestorOfertas } = require('../src/gestionar-ofertas');
+const { RepositorioOfertasMemoria } = require('../src/repositorio-ofertas-memoria');
 const { RepositorioViajesMemoria } = require('../../viajes/src/infra/memoria/repositorio-viajes-memoria');
 const { Viaje } = require('../../viajes/src/dominio/entidades/viaje');
 const crypto = require('node:crypto');
@@ -19,9 +20,13 @@ test('vence una oferta y pasa al siguiente candidato', async () => {
   const viaje = crearViaje();
   await repositorio.guardar(viaje);
   let ahora = 1000;
+  const repositorioOfertas = new RepositorioOfertasMemoria({
+    reloj: () => ahora
+  });
   const callbacks = [];
   const gestor = new GestorOfertas({
     repositorioViajes: repositorio,
+    repositorioOfertas,
     ttlMs: 20000,
     temporizador: (callback, delay) => {
       const temporizador = { callback, delay };
@@ -42,7 +47,7 @@ test('vence una oferta y pasa al siguiente candidato', async () => {
   ahora = 21000;
   await callbacks.shift().callback();
 
-  const segundo = gestor.ofertasActivas.get(viaje.identificador);
+  const segundo = await repositorioOfertas.obtener(viaje.identificador);
   assert.ok(segundo);
   assert.equal(segundo.indice, 1);
   assert.equal(segundo.candidatos[1].id, conductores[1].id);
@@ -66,9 +71,11 @@ test('aceptar la oferta asigna al conductor y cancela el vencimiento', async () 
   const viaje = crearViaje();
   await repositorio.guardar(viaje);
   const conductor = { id: crypto.randomUUID() };
+  const repositorioOfertas = new RepositorioOfertasMemoria();
   let temporizadorCancelado = false;
   const gestor = new GestorOfertas({
     repositorioViajes: repositorio,
+    repositorioOfertas,
     ttlMs: 15000,
     temporizador: () => ({ id: 'timeout' }),
     cancelarTemporizador: () => { temporizadorCancelado = true; }
@@ -84,7 +91,7 @@ test('aceptar la oferta asigna al conductor y cancela el vencimiento', async () 
   assert.equal(resultado.status, 'ASSIGNED');
   assert.equal(resultado.driverId, conductor.id);
   assert.equal((await repositorio.buscarPorId(viaje.identificador)).conductorId, conductor.id);
-  assert.equal(gestor.ofertasActivas.has(viaje.identificador), false);
+  assert.equal((await repositorioOfertas.obtener(viaje.identificador)).estado, 'ACCEPTED');
   assert.equal(temporizadorCancelado, true);
 });
 
@@ -93,9 +100,13 @@ test('el vencimiento agota candidatos sin respuesta del cliente', async () => {
   const viaje = crearViaje();
   await repositorio.guardar(viaje);
   let ahora = 0;
+  const repositorioOfertas = new RepositorioOfertasMemoria({
+    reloj: () => ahora
+  });
   const temporizadores = [];
   const gestor = new GestorOfertas({
     repositorioViajes: repositorio,
+    repositorioOfertas,
     ttlMs: 15000,
     temporizador: (callback) => {
       temporizadores.push(callback);
@@ -113,8 +124,35 @@ test('el vencimiento agota candidatos sin respuesta del cliente', async () => {
   ahora = 15000;
   await temporizadores[0]();
 
-  assert.equal(gestor.ofertasActivas.has(viaje.identificador), false);
+  assert.equal((await repositorioOfertas.obtener(viaje.identificador)).estado, 'EXHAUSTED');
   assert.equal((await repositorio.buscarPorId(viaje.identificador)).estado, 'NO_DRIVERS_AVAILABLE');
+});
+
+test('recuperar una oferta agotada completa el estado del viaje', async () => {
+  const repositorioViajes = new RepositorioViajesMemoria();
+  const viaje = crearViaje();
+  await repositorioViajes.guardar(viaje);
+  const repositorioOfertas = new RepositorioOfertasMemoria();
+  const conductor = { id: crypto.randomUUID() };
+  await repositorioOfertas.crear({
+    identificadorViaje: viaje.identificador,
+    candidatos: [conductor],
+    ttlMs: 15000
+  });
+  await repositorioViajes.iniciarDespacho(viaje.identificador);
+  await repositorioOfertas.rechazar({
+    identificadorViaje: viaje.identificador,
+    conductorId: conductor.id,
+    ttlMs: 15000
+  });
+
+  const gestor = new GestorOfertas({
+    repositorioViajes,
+    repositorioOfertas
+  });
+  await gestor.iniciarProcesador();
+
+  assert.equal((await repositorioViajes.buscarPorId(viaje.identificador)).estado, 'NO_DRIVERS_AVAILABLE');
 });
 
 test('rechaza plazos de oferta fuera del rango configurado', () => {

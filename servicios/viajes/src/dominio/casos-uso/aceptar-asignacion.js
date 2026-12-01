@@ -22,7 +22,8 @@ class AceptarAsignacion {
     identificadorViaje,
     actor,
     claveIdempotencia,
-    idCorrelacion
+    idCorrelacion,
+    requiereOferta = false
   }) {
     if (!esChofer(actor)) {
       throw new OperacionNoPermitida('Solo un conductor puede aceptar viajes');
@@ -30,7 +31,11 @@ class AceptarAsignacion {
     validarClaveYCorrelacion(claveIdempotencia, idCorrelacion);
 
     const clave = `${actor.identificador}:${claveIdempotencia}`;
-    const huella = JSON.stringify({ identificadorViaje, conductorId: actor.identificador });
+    const huella = JSON.stringify({
+      identificadorViaje,
+      conductorId: actor.identificador,
+      requiereOferta
+    });
 
     return this.bloqueador.ejecutar(`viaje:${identificadorViaje}`, async () => {
       const inicio = performance.now();
@@ -49,6 +54,7 @@ class AceptarAsignacion {
         const viaje = await this.repositorio.asignarConductor({
           identificadorViaje,
           conductorId: actor.identificador,
+          requiereOferta,
           evento: this.repositorio.persisteOutbox ? evento : undefined,
           idempotencia: metadataIdempotenciaOutbox(this.repositorio, this.idempotencia, clave, huella)
         });

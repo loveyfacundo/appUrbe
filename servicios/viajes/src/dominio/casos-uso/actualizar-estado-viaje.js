@@ -103,6 +103,8 @@ class ActualizarEstadoViaje {
         identificadorViaje,
         actorId: actor.identificador,
         estado,
+        montoFinal: tarifaFinal?.amount,
+        moneda: tarifaFinal?.currency,
         evento: this.repositorio.persisteOutbox ? evento : undefined,
         idempotencia: metadataIdempotenciaOutbox(this.repositorio, this.idempotencia, clave, huella)
       });

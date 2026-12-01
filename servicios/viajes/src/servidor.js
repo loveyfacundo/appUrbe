@@ -1,4 +1,7 @@
 const express = require('express');
+const crypto = require('node:crypto');
+const { ipKeyGenerator } = require('express-rate-limit');
+const { GestorOfertas } = require('../../asignacion/src/gestionar-ofertas');
 const { crearModuloViajes } = require('./composicion');
 const { crearAutenticacionJwt } = require('./infra/http/middlewares/autenticacion-jwt');
 const { establecerCorrelacion } = require('./infra/http/middlewares/correlacion');
@@ -17,7 +20,10 @@ const { ServicioIdentidad } = require('../../identidad/src/servicio-identidad');
 const { crearRutasIdentidad } = require('../../identidad/src/rutas-identidad');
 const { ServicioFlota } = require('../../conductores/src/servicio-flota');
 const { crearRutasFlota } = require('../../conductores/src/rutas-flota');
-const { RepositorioIdentidadPostgres } = require('../../identidad/src/repositorio-identidad');
+const {
+  RepositorioIdentidadMemoria,
+  RepositorioIdentidadPostgres
+} = require('../../identidad/src/repositorio-identidad');
 const {
   RepositorioFlotaMemoria,
   RepositorioFlotaPostgres
@@ -34,7 +40,8 @@ function crearServidor({
   rateLimitRedisClient,
   rateLimitPrefix = 'appurbe:rate-limit:',
   verificadorPostgres,
-  repositorioFlota: repositorioFlotaInyectado
+  repositorioFlota: repositorioFlotaInyectado,
+  gestorOfertas: gestorOfertasInyectado
 } = {}) {
   const moduloReal = modulo || crearModuloViajes();
   const clienteRedisRateLimit = rateLimitRedisClient || moduloReal.clienteRedis;
@@ -58,24 +65,49 @@ function crearServidor({
     redisClient: clienteRedisRateLimit,
     prefix: `${rateLimitPrefix}identity:`
   });
-  const crearLimitadorCostoso = () => crearLimitador({
-    windowMs: rateLimits.expensive?.windowMs ?? 60 * 1000,
-    limit: rateLimits.expensive?.limit ?? 60,
-    message: 'Se superó el límite de operaciones. Intente nuevamente más tarde.',
-    redisClient: clienteRedisRateLimit,
-    prefix: `${rateLimitPrefix}expensive:`
-  });
+  const crearLimitadorOperaciones = (grupo, limitePredeterminado) => {
+    const configuracion = { ...rateLimits.expensive, ...rateLimits[grupo] };
+    return crearLimitador({
+      windowMs: configuracion.windowMs ?? 60 * 1000,
+      limit: configuracion.limit ?? limitePredeterminado,
+      message: 'Se superó el límite de operaciones. Intente nuevamente más tarde.',
+      redisClient: clienteRedisRateLimit,
+      prefix: `${rateLimitPrefix}${grupo}:`,
+      keyGenerator: (req) => req.actor?.identificador
+        ? `usuario:${req.actor.identificador}`
+        : ipKeyGenerator(req.ip)
+    });
+  };
   app.use(crearEncabezadosSeguridad());
   app.use(crearCors(corsOrigins));
   const repositorioFlota = repositorioFlotaInyectado || (moduloReal.pool
     ? new RepositorioFlotaPostgres({ pool: moduloReal.pool })
     : new RepositorioFlotaMemoria());
+  const repositorioIdentidad = moduloReal.pool
+    ? new RepositorioIdentidadPostgres({ pool: moduloReal.pool })
+    : new RepositorioIdentidadMemoria();
+  const servicioIdentidad = new ServicioIdentidad({
+    secret,
+    repositorio: repositorioIdentidad
+  });
+  const cotizador = new CotizarViaje();
   const servicioFlota = new ServicioFlota({ repositorio: repositorioFlota });
   const consultarSeguimiento = new ConsultarSeguimientoViaje({
     repositorioViajes: moduloReal.repositorio,
     repositorioUbicaciones: repositorioFlota
   });
+  const gestorOfertas = gestorOfertasInyectado || new GestorOfertas({
+    repositorioViajes: moduloReal.repositorio,
+    aceptarAsignacion: ({ identificadorViaje, conductorId, idCorrelacion }) =>
+      moduloReal.casosUso.aceptarAsignacion.ejecutar({
+        identificadorViaje,
+        actor: { identificador: conductorId, roles: ['chofer'], permisos: [] },
+        claveIdempotencia: crypto.randomUUID(),
+        idCorrelacion
+      })
+  });
   app.locals.modulo = moduloReal;
+  app.locals.gestorOfertas = gestorOfertas;
   app.locals.servicioFlota = servicioFlota;
   app.locals.repositorioFlota = repositorioFlota;
   app.locals.verificadorPostgres = verificadorReal;
@@ -114,33 +146,37 @@ function crearServidor({
       });
     }
   });
-  app.use('/api/v1/viajes', crearLimitadorCostoso(), crearRutasViajes({
+  const autenticarIdentidad = crearAutenticacionJwt(secret);
+  app.use('/api/v1/viajes', crearRutasViajes({
     casosUso: {
       ...moduloReal.casosUso,
       consultarSeguimiento
     },
-    autenticar: crearAutenticacionJwt(secret),
+    gestorOfertas,
+    repositorioFlota,
+    repositorioIdentidad,
+    cobroSimulado: moduloReal.casosUso.actualizarEstado.cobroSimulado,
+    cotizador,
+    repositorioViajes: moduloReal.repositorio,
+    autenticar: autenticarIdentidad,
+    limitarOperaciones: crearLimitadorOperaciones('viajes', 120),
     intervaloSeguimientoMs
   }));
-  app.use('/api/v1/tarifas', crearLimitadorCostoso(), crearRutasTarifas({
-    cotizador: new CotizarViaje(),
-    autenticar: crearAutenticacionJwt(secret)
+  app.use('/api/v1/tarifas', crearRutasTarifas({
+    cotizador,
+    autenticar: autenticarIdentidad,
+    limitarOperaciones: crearLimitadorOperaciones('tarifas', 60)
   }));
-  const autenticarIdentidad = crearAutenticacionJwt(secret);
   app.use('/api/v1/identidad', limitarIdentidad, crearRutasIdentidad({
-    servicio: new ServicioIdentidad({
-      secret,
-      repositorio: moduloReal.pool
-        ? new RepositorioIdentidadPostgres({ pool: moduloReal.pool })
-        : undefined
-    }),
+    servicio: servicioIdentidad,
     autenticar: autenticarIdentidad,
     limitarLogin,
     tokenAltaInicial: identityBootstrapToken
   }));
-  app.use(['/api/v1/conductores', '/api/v1/flota'], crearLimitadorCostoso(), crearRutasFlota({
+  app.use(['/api/v1/conductores', '/api/v1/flota'], crearRutasFlota({
     servicio: servicioFlota,
-    autenticar: autenticarIdentidad
+    autenticar: autenticarIdentidad,
+    limitarOperaciones: crearLimitadorOperaciones('flota', 120)
   }));
   app.use('/api/v1/viajes', (req, res, next) => {
     next(new ErrorDeDominio('NOT_FOUND', 'La ruta solicitada no existe', 404));

@@ -79,10 +79,11 @@ function conManejoDeErrores(manejador) {
   };
 }
 
-function crearRutasFlota({ servicio, autenticar }) {
+function crearRutasFlota({ servicio, autenticar, limitarOperaciones }) {
   const router = express.Router();
 
   router.use(autenticar);
+  if (limitarOperaciones) router.use(limitarOperaciones);
 
   router.post('/perfil', conManejoDeErrores(async (req, res) => {
     esquemaPerfil(req.body);

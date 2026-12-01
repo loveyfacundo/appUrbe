@@ -1,21 +1,30 @@
 import { useState } from 'react';
-import Field from '../../components/Field.jsx';
-import { CopyButton, Guidance, LocationField, TripCard } from '../../components/trips/TripComponents.jsx';
+import { Guidance, LocationField, TripCard } from '../../components/trips/TripComponents.jsx';
 import { request } from '../../services/api.js';
-import { dateLabel, EMPTY_LOCATION, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
+import { dateLabel, EMPTY_LOCATION, hasValidLocation, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
 
-export default function PassengerPage({ session, notify, trip, setTrip, setActiveTrip, loadTrip, quote, setQuote }) {
+export default function PassengerPage({ session, notify, trip, setActiveTrip, quote, setQuote }) {
   const [origin, setOrigin] = useState({ ...RESISTENCIA_PRESETS[1] }); // UTN FRRe por defecto
   const [destination, setDestination] = useState({ ...RESISTENCIA_PRESETS[0] }); // Plaza 25 de Mayo por defecto
   const [busy, setBusy] = useState(false);
+  const [resolvingPickup, setResolvingPickup] = useState(false);
 
   function updatePoint(setPoint, key, value) {
-    setPoint((current) => ({ ...current, [key]: value }));
+    setPoint((current) => ({
+      ...current,
+      [key]: value,
+      ...(key === 'address' ? { latitude: '', longitude: '' } : {})
+    }));
     setQuote(null);
   }
 
   async function getQuote(event) {
     event.preventDefault();
+    if (resolvingPickup) return;
+    if (!hasValidLocation(origin) || !hasValidLocation(destination)) {
+      notify('Elegí una sugerencia para el punto de partida y el destino.', 'error');
+      return;
+    }
     setBusy(true);
     try {
       const cleanOrigin = {
@@ -51,7 +60,7 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
   }
 
   async function createTrip() {
-    if (!quote) return;
+    if (!quote || resolvingPickup) return;
     setBusy(true);
     try {
       const cleanOrigin = {
@@ -71,7 +80,7 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
       });
       setActiveTrip(result);
       setQuote(null);
-      notify('Viaje solicitado. Compartí el ID con el chofer para esta demo.');
+      notify('Viaje solicitado. Estamos buscando un chofer disponible.');
     } catch (error) {
       notify(error.message, 'error');
     } finally {
@@ -81,16 +90,38 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
 
   function useLocation() {
     if (!navigator.geolocation) return notify('Este navegador no ofrece geolocalización.', 'error');
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
-      setOrigin((current) => ({ ...current, address: 'Mi ubicación actual', latitude: coords.latitude, longitude: coords.longitude }));
-      setQuote(null);
-      notify('Origen actualizado con tu ubicación.');
-    }, (error) => notify(error.message || 'No se pudo obtener tu ubicación.', 'error'), { enableHighAccuracy: true, timeout: 10000 });
-  }
-
-  async function openSharedTrip(event) {
-    event.preventDefault();
-    await loadTrip(new FormData(event.currentTarget).get('tripId').trim());
+    setResolvingPickup(true);
+    setQuote(null);
+    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+      const { latitude, longitude } = coords;
+      let address;
+      try {
+        const parameters = new URLSearchParams({
+          format: 'jsonv2',
+          lat: String(latitude),
+          lon: String(longitude),
+          zoom: '18',
+          addressdetails: '1'
+        });
+        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${parameters}`);
+        if (!response.ok) throw new Error(`La búsqueda de dirección falló (HTTP ${response.status})`);
+        const result = await response.json();
+        address = formatPickupAddress(result);
+        if (!address) throw new Error('No se encontró una dirección para este punto');
+      } catch (error) {
+        address = `Punto de recogida: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+        notify(`${error.message}. Se compartirán las coordenadas del punto de recogida.`, 'error');
+      } finally {
+        setResolvingPickup(false);
+      }
+      setOrigin((current) => ({ ...current, address, latitude, longitude }));
+      if (!address.startsWith('Punto de recogida:')) {
+        notify('El punto de recogida se actualizó con una dirección.');
+      }
+    }, (error) => {
+      setResolvingPickup(false);
+      notify(error.message || 'No se pudo obtener tu ubicación.', 'error');
+    }, { enableHighAccuracy: true, timeout: 10000 });
   }
 
   return <>
@@ -99,8 +130,8 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
         <div className="card-header"><div><span className="step-label">PASO 01 · NUEVO VIAJE</span><h2 className="card-title" style={{ marginTop: 7 }}>Elegí tu recorrido</h2><p className="card-subtitle">La tarifa se estima en el servidor.</p></div><span className="status-badge">Auto</span></div>
         <form onSubmit={getQuote}>
           <div className="location-fields">
-            <LocationField type="origin" label="Punto de partida" point={origin} onChange={(key, value) => updatePoint(setOrigin, key, value)} />
-            <LocationField type="destination" label="¿A dónde vamos?" point={destination} onChange={(key, value) => updatePoint(setDestination, key, value)} />
+            <LocationField type="origin" label="Punto de partida" point={origin} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setOrigin, key, value)} />
+            <LocationField type="destination" label="¿A dónde vamos?" point={destination} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setDestination, key, value)} />
           </div>
           <div style={{ margin: '10px 0 14px' }}>
             <span style={{ fontSize: '12px', color: '#8fa0b5', display: 'block', marginBottom: '6px' }}>Lugares frecuentes de Resistencia:</span>
@@ -123,19 +154,33 @@ export default function PassengerPage({ session, notify, trip, setTrip, setActiv
               ))}
             </div>
           </div>
-          <button className="inline-action location-action" type="button" onClick={useLocation}>◎ Usar mi ubicación actual</button>
+          <button className="inline-action location-action" type="button" disabled={resolvingPickup} onClick={useLocation}>{resolvingPickup ? 'Buscando dirección del punto…' : '◎ Usar mi ubicación actual como punto de recogida'}</button>
+          <p className="card-subtitle">Compartimos con el chofer solo el punto de recogida que indiques, no tu ubicación en vivo.</p>
           {quote && <><div className="fare-box"><span>Estimación del viaje</span><strong className="fare-amount">{money(quote.amount, quote.currency)}</strong></div><p className="fare-footnote">Estimación válida hasta {dateLabel(quote.expiresAt)}. El monto final puede variar según el recorrido real.</p></>}
-          <button className="button button-primary button-wide" type="submit" disabled={busy}><span>{busy ? 'Calculando…' : quote ? 'Actualizar estimación' : 'Calcular estimación'}</span><span>↗</span></button>
+          <button className="button button-primary button-wide" type="submit" disabled={busy || resolvingPickup || !hasValidLocation(origin) || !hasValidLocation(destination)}><span>{busy ? 'Calculando…' : quote ? 'Actualizar estimación' : 'Calcular estimación'}</span><span>↗</span></button>
           {quote && <button className="button button-secondary button-wide" type="button" disabled={busy} onClick={createTrip}>Confirmar y solicitar viaje <span>→</span></button>}
         </form>
       </section>
       <div><TripCard trip={trip} /><section className="card card-pad guidance-card"><div className="card-header"><div><span className="step-label">SEGUIMIENTO</span><h2 className="card-title" style={{ marginTop: 7 }}>El viaje, paso a paso</h2></div></div><Guidance trip={trip} /></section></div>
     </div>
-    <div className="lower-grid">
-      <section className="card card-pad"><div className="card-header"><div><span className="step-label">ACCESO RÁPIDO</span><h2 className="card-title" style={{ marginTop: 7 }}>¿Ya tenés un ID?</h2><p className="card-subtitle">Abrí el seguimiento de un viaje compartido con vos.</p></div></div>
-        <form className="trip-id-entry" onSubmit={openSharedTrip}><Field label="ID del viaje"><input name="tripId" required placeholder="UUID del viaje" /></Field><button className="button button-ghost" type="submit">Ver viaje</button></form>
-      </section>
-      {trip && <section className="card card-pad"><div className="card-header"><div><span className="step-label">VIAJE ACTIVO</span><h2 className="card-title" style={{ marginTop: 7 }}>Compartí el ID con tu chofer</h2><p className="card-subtitle">En esta demo, el pasajero comparte el viaje manualmente.</p></div></div><div className="trip-summary-top"><code className="trip-id">{trip.id}</code><CopyButton value={trip.id} notify={notify} /></div><div className="trip-note">Luego el chofer acepta tu viaje desde su panel.</div></section>}
-    </div>
   </>;
+}
+
+function formatPickupAddress(result) {
+  const address = result.address || {};
+  const street = [
+    address.road || address.pedestrian || address.footway || address.path,
+    address.house_number
+  ].filter(Boolean).join(' ');
+  const city = address.city || address.town || address.village || address.municipality;
+  const parts = [...new Set([
+    street,
+    address.neighbourhood || address.suburb || address.quarter,
+    city,
+    address.state
+  ].filter(Boolean))];
+  const formatted = parts.length
+    ? parts.join(', ')
+    : result.display_name?.split(',').slice(0, 3).map((part) => part.trim()).join(', ');
+  return formatted?.slice(0, 200) || '';
 }

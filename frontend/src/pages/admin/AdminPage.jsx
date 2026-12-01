@@ -52,7 +52,7 @@ export default function AdminPage({ session, notify }) {
       <section className="card card-pad"><div className="card-header"><div><h2 className="card-title">Cómo habilitar</h2><p className="card-subtitle">Los pasos necesarios para que el chofer quede disponible.</p></div></div>
         <Detail label="1">El chofer crea su perfil</Detail><Detail label="2">Registra un vehículo</Detail><Detail label="3">Admin habilita el perfil</Detail><Detail label="4">Chofer activa disponibilidad</Detail>
       </section>
-      <section className="card card-pad"><div className="card-header"><div><h2 className="card-title">Recorrido de la demo</h2><p className="card-subtitle">Compartí el ID del viaje entre las dos cuentas.</p></div></div><p className="card-subtitle long-copy">Pasajero crea el viaje → chofer acepta el ID → comparte posición simulada → avanza el estado hasta completar.</p></section>
+      <section className="card card-pad"><div className="card-header"><div><h2 className="card-title">Recorrido de la demo</h2><p className="card-subtitle">La asignación y el seguimiento se conectan automáticamente.</p></div></div><p className="card-subtitle long-copy">El pasajero solicita el viaje → un chofer disponible recibe la oferta → el chofer acepta y comparte su ubicación → ambos ven el punto de recogida y el seguimiento hasta completar.</p></section>
     </div>
   </>;
 }

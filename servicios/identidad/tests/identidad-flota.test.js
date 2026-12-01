@@ -117,6 +117,33 @@ test('el repositorio de identidad usa parámetros para correos con carga de inye
   assert.deepEqual(consultaEjecutada[1], [correoMalicioso.trim().toLowerCase()]);
 });
 
+test('la búsqueda geográfica parametriza una carga de inyección SQL', async () => {
+  const latitudeMaliciosa = '0 OR 1=1 --';
+  let consultaEjecutada;
+  const repositorio = new RepositorioFlotaPostgres({
+    pool: {
+      query: async (...argumentos) => {
+        consultaEjecutada = argumentos;
+        return { rows: [] };
+      }
+    }
+  });
+
+  assert.deepEqual(await repositorio.buscarCercanos({
+    latitude: latitudeMaliciosa,
+    longitude: -58.3816,
+    radiusMeters: 500
+  }), []);
+  assert.match(consultaEjecutada[0], /ST_MakePoint\(\$1, \$2\)/);
+  assert.match(consultaEjecutada[0], /ST_DWithin\([\s\S]*\$3::double precision/);
+  assert.equal(consultaEjecutada[0].includes(latitudeMaliciosa), false);
+  assert.deepEqual(consultaEjecutada[1].slice(0, 3), [
+    -58.3816,
+    latitudeMaliciosa,
+    500
+  ]);
+});
+
 test('chofer necesita perfil, vehículo y habilitación antes de disponibilidad', async () => {
   const identidad = new ServicioIdentidad({ secret });
   const chofer = await identidad.registrar({

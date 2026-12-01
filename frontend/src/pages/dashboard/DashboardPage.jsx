@@ -21,6 +21,26 @@ function AppShell({ session, notify, logout }) {
   const [locationMode, setLocationMode] = useState('');
   const [quote, setQuote] = useState(null);
   const role = session.user.role;
+  const trackedTripId = role === 'pasajero' ? tripId : driverTrip?.id;
+
+  useEffect(() => {
+    if (role === 'pasajero' && tripId && trip && TERMINAL_STATUSES.has(trip.status)) {
+      if (trip.status === 'COMPLETED') {
+        notify('Viaje finalizado. Ya está disponible en tu historial.');
+      } else if (trip.status === 'NO_DRIVERS_AVAILABLE') {
+        notify('No encontramos un chofer disponible. El viaje quedó en tu historial.', 'error');
+      }
+      setTrip(null);
+      setTripId('');
+      setQuote(null);
+      setStreamOnline(false);
+      sessionStorage.removeItem(ACTIVE_TRIP_KEY);
+    }
+    if (role === 'chofer' && driverTrip && TERMINAL_STATUSES.has(driverTrip.status)) {
+      setDriverTrip(null);
+      setStreamOnline(false);
+    }
+  }, [role, tripId, trip?.status, driverTrip?.status, notify]);
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -45,17 +65,19 @@ function AppShell({ session, notify, logout }) {
   }, [role, session.accessToken, session.user.id, notify]);
 
   useEffect(() => {
-    if (role !== 'pasajero' || !tripId || !session.accessToken) return undefined;
+    if (!['pasajero', 'chofer', 'conductor'].includes(role) ||
+        !trackedTripId || !session.accessToken) return undefined;
+    const setTrackedTrip = role === 'pasajero' ? setTrip : setDriverTrip;
     const controller = new AbortController();
     let reconnectDelay = 1000;
     const connect = async () => {
       while (!controller.signal.aborted) {
         try {
-          const currentTrip = await request(`/api/v1/viajes/${encodeURIComponent(tripId)}`, {
+          const currentTrip = await request(`/api/v1/viajes/${encodeURIComponent(trackedTripId)}`, {
             token: session.accessToken
           });
-          setTrip(currentTrip);
-          const response = await fetch(`/api/v1/viajes/${encodeURIComponent(tripId)}/seguimiento/eventos`, {
+          setTrackedTrip(currentTrip);
+          const response = await fetch(`/api/v1/viajes/${encodeURIComponent(trackedTripId)}/seguimiento/eventos`, {
             headers: { Authorization: `Bearer ${session.accessToken}`, 'X-Correlation-Id': uuid(), Accept: 'text/event-stream' },
             signal: controller.signal
           });
@@ -81,7 +103,7 @@ function AppShell({ session, notify, logout }) {
               if (!data) continue;
               const snapshot = JSON.parse(data);
               if (eventName === 'error') throw new Error(snapshot.message || 'El seguimiento dejó de estar disponible.');
-              setTrip((current) => current ? {
+              setTrackedTrip((current) => current ? {
                 ...current,
                 status: snapshot.status,
                 driverId: snapshot.driverId,
@@ -107,7 +129,7 @@ function AppShell({ session, notify, logout }) {
     };
     connect();
     return () => controller.abort();
-  }, [role, tripId, session.accessToken, notify]);
+  }, [role, trackedTripId, session.accessToken, notify]);
 
   const nav = useMemo(() => {
     const items = [{ id: 'overview', icon: '⌂', label: role === 'chofer' ? 'Mi actividad' : 'Inicio' }];
@@ -130,7 +152,11 @@ function AppShell({ session, notify, logout }) {
   async function loadTrip(id) {
     try {
       const result = await request(`/api/v1/viajes/${encodeURIComponent(id)}`, { token: session.accessToken });
-      setActiveTrip(result);
+      setTrip(result);
+      const terminal = TERMINAL_STATUSES.has(result.status);
+      setTripId(terminal ? '' : result.id);
+      if (terminal) sessionStorage.removeItem(ACTIVE_TRIP_KEY);
+      else sessionStorage.setItem(ACTIVE_TRIP_KEY, result.id);
       setSection('overview');
       notify('Viaje cargado.');
     } catch (error) {
@@ -167,15 +193,17 @@ function AppShell({ session, notify, logout }) {
   const title = section === 'history'
     ? ['TU ACTIVIDAD', 'Mis viajes', 'Todos tus recorridos, en un solo lugar.']
     : role === 'chofer'
-      ? ['ESPACIO DEL CHOFER', 'Tu próxima oportunidad.', 'Prepará tu cuenta y aceptá el viaje que te compartieron.']
+      ? ['ESPACIO DEL CHOFER', 'Tu próxima oportunidad.', 'Prepará tu cuenta y recibí ofertas de viaje automáticamente.']
       : role === 'administrador'
         ? ['GESTIÓN DE FLOTA', 'Habilitá a tus choferes.', 'Un administrador debe aprobar perfil y vehículo.']
         : ['TU MOVILIDAD, MÁS SIMPLE', `Buen día, ${session.user.name.split(' ')[0]}.`, '¿A dónde vamos hoy?'];
   const connectionText = !online
     ? 'Sin conexión'
-    : tripId && trip && !TERMINAL_STATUSES.has(trip.status)
+    : trackedTripId && (role === 'chofer' ? driverTrip : trip) &&
+        !TERMINAL_STATUSES.has((role === 'chofer' ? driverTrip : trip)?.status)
       ? streamOnline ? 'Seguimiento en vivo' : 'Reconectando…'
       : 'API conectada';
+  const trackedTrip = role === 'chofer' ? driverTrip : trip;
 
   return (
     <div className="app-screen">
@@ -183,7 +211,7 @@ function AppShell({ session, notify, logout }) {
         session={session}
         online={online}
         connectionText={connectionText}
-        trackingConnected={!tripId || streamOnline || TERMINAL_STATUSES.has(trip?.status)}
+        trackingConnected={!trackedTripId || streamOnline || TERMINAL_STATUSES.has(trackedTrip?.status)}
         onLogout={logout}
       />
       <main className="dashboard">

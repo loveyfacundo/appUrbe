@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import Field from '../../components/Field.jsx';
-import { Detail } from '../../components/trips/TripComponents.jsx';
+import { Detail, TripCard } from '../../components/trips/TripComponents.jsx';
 import { request } from '../../services/api.js';
-import { statusLabel } from '../../utils/trips.js';
+import { money, statusLabel } from '../../utils/trips.js';
 
 export default function DriverPage({ session, notify, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus }) {
   const [busy, setBusy] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [locationMode, setLocationMode] = useState('');
+  const [offer, setOffer] = useState(null);
+  const [offerExpired, setOfferExpired] = useState(false);
   const watchId = useRef(null);
+  const locationStartedForTrip = useRef(null);
+  const pollError = useRef(null);
 
   useEffect(() => {
     if (!sharing || !driverTrip) return undefined;
@@ -68,15 +72,73 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
     return () => clearInterval(timer);
   }, [sharing, locationMode, driverTrip, session.accessToken, session.user.id, notify]);
 
+  useEffect(() => {
+    if (!driverTrip) {
+      setLocationMode('');
+      setSharing(false);
+      return;
+    }
+    if (driverTrip && ['COMPLETED', 'CANCELLED', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_OPERATOR'].includes(driverTrip.status)) {
+      setLocationMode('');
+      setSharing(false);
+      return;
+    }
+    if (!driverTrip || locationStartedForTrip.current === driverTrip.id) return;
+    locationStartedForTrip.current = driverTrip.id;
+    setLocationMode('gps');
+    setSharing(true);
+  }, [driverTrip]);
+
+  useEffect(() => {
+    if (driverTrip && ['ASSIGNED', 'DRIVER_ARRIVING', 'IN_PROGRESS'].includes(driverTrip.status)) return undefined;
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const current = await request('/api/v1/viajes/ofertas/actual', { token: session.accessToken });
+        if (!active) return;
+        pollError.current = null;
+        if (current.trip && ['ASSIGNED', 'DRIVER_ARRIVING', 'IN_PROGRESS'].includes(current.trip.status)) {
+          setDriverTrip(current.trip);
+          setOffer(null);
+        } else {
+          setDriverTrip(null);
+          setOffer(current.offer ? current : null);
+        }
+      } catch (error) {
+        if (active && pollError.current !== error.message) {
+          pollError.current = error.message;
+          notify(error.message, 'error');
+        }
+      } finally {
+        loading = false;
+      }
+    };
+    refresh();
+    const timer = setInterval(refresh, 2500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [driverTrip, session.accessToken, setDriverTrip, notify]);
+
   const status = driverStatus || {};
-  const onTripForm = async (event) => {
-    event.preventDefault();
-    const id = new FormData(event.currentTarget).get('tripId').trim();
+  const answerOffer = async (accept) => {
+    if (!offer?.trip?.id) return;
     setBusy(true);
     try {
-      const result = await request(`/api/v1/viajes/${encodeURIComponent(id)}/asignacion`, { method: 'POST', token: session.accessToken });
-      setDriverTrip(result);
-      notify('¡Viaje aceptado! El pasajero ya puede seguirte.');
+      const result = await request(`/api/v1/viajes/${encodeURIComponent(offer.trip.id)}/oferta`, {
+        method: 'POST', token: session.accessToken, body: { accept }
+      });
+      setOffer(null);
+      if (accept && result.trip) {
+        setDriverTrip(result.trip);
+        notify('¡Oferta aceptada! El viaje ya está vinculado a tu cuenta.');
+      } else {
+        notify('Oferta rechazada.');
+      }
     } catch (error) {
       notify(error.message, 'error');
     } finally {
@@ -185,7 +247,7 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   const enabled = status.enabled === true;
   const ready = Boolean(status.vehicleRegistered);
   return <>
-    <div className={`banner${enabled && status.available ? ' banner-success' : ''}`}><span>{enabled && status.available ? '✓' : '!'}</span><div><strong>{enabled && status.available ? 'Estás disponible para viajar' : 'Completá la configuración de chofer'}</strong>{enabled && status.available ? 'Compartí tu ID de chofer con el pasajero para que pueda asignarte un viaje en esta demo.' : 'Necesitás completar tu perfil, registrar el vehículo y que un administrador habilite la cuenta.'}</div></div>
+    <div className={`banner${enabled && status.available ? ' banner-success' : ''}`}><span>{enabled && status.available ? '✓' : '!'}</span><div><strong>{enabled && status.available ? 'Estás disponible para viajar' : 'Completá la configuración de chofer'}</strong>{enabled && status.available ? 'Te avisaremos cuando haya una oferta de viaje para aceptar.' : 'Necesitás completar tu perfil, registrar el vehículo y que un administrador habilite la cuenta.'}</div></div>
     <div className="two-column">
       <section className="card card-pad">
         <div className="card-header"><div><span className="step-label">TU CUENTA</span><h2 className="card-title" style={{ marginTop: 7 }}>Preparación del chofer</h2><p className="card-subtitle">Un paso por cada requisito.</p></div></div>
@@ -206,15 +268,22 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
           <Field label="Año"><input name="year" type="number" min="1950" max="2200" defaultValue="2022" required /></Field>
           <button className="button button-primary field-full" type="submit">Registrar vehículo</button>
         </form>}
-        {enabled && <div className="switch-row"><div className="switch-copy"><strong>Disponibilidad</strong><span>{status.available ? 'Aceptás solicitudes de viaje.' : 'Activá tu disponibilidad para recibir viajes.'}</span></div><button className={`switch${status.available ? ' is-on' : ''}`} type="button" role="switch" aria-checked={Boolean(status.available)} onClick={toggleAvailability} /></div>}
+        {enabled && <div className="switch-row"><div className="switch-copy"><strong>Disponibilidad</strong><span>{driverTrip && !['COMPLETED', 'CANCELLED', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_OPERATOR'].includes(driverTrip.status) ? 'Estás realizando un viaje; tu disponibilidad no se puede cambiar.' : status.available ? 'Aceptás solicitudes de viaje.' : 'Activá tu disponibilidad para recibir viajes.'}</span></div><button className={`switch${status.available ? ' is-on' : ''}`} type="button" role="switch" aria-checked={Boolean(status.available)} disabled={Boolean(driverTrip && !['COMPLETED', 'CANCELLED', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_OPERATOR'].includes(driverTrip.status))} onClick={toggleAvailability} /></div>}
         {!enabled && ready && <div className="banner"><span>i</span><div>Pedile al administrador que habilite tu perfil con tu ID: <strong>{session.user.id}</strong></div></div>}
         <button className="text-button" type="button" onClick={loadDriverStatus}>Actualizar estado de la cuenta</button>
       </section>
       <section className="card card-pad">
-        <div className="card-header"><div><span className="step-label">VIAJE COMPARTIDO</span><h2 className="card-title" style={{ marginTop: 7 }}>Unite a un recorrido</h2><p className="card-subtitle">Pedile al pasajero el ID de su viaje.</p></div></div>
-        <form className="trip-id-entry" onSubmit={onTripForm}><Field label="ID del viaje"><input name="tripId" required placeholder="UUID del viaje" /></Field><button className="button button-primary" type="submit" disabled={busy}>{busy ? 'Aceptando…' : 'Aceptar viaje'}</button></form>
+        <div className="card-header"><div><span className="step-label">OFERTAS Y VIAJE</span><h2 className="card-title" style={{ marginTop: 7 }}>{driverTrip ? 'Tu viaje actual' : 'Ofertas disponibles'}</h2><p className="card-subtitle">{driverTrip ? 'El punto de recogida y tu ubicación en vivo.' : 'Las ofertas dirigidas a vos aparecerán acá.'}</p></div></div>
+        {offer && <div className="driver-current-trip">
+          <OfferExpiryCard offer={offer.offer} origin={offer.trip.origin?.address} destination={offer.trip.destination?.address} passengerName={offer.trip.passengerName} estimatedAmount={offer.trip.estimatedAmount} currency={offer.trip.currency} onExpired={setOfferExpired} />
+          <div className="location-buttons">
+            <button className="button button-primary" type="button" disabled={busy || offerExpired || isOfferExpired(offer.offer.expiresAt)} onClick={() => answerOffer(true)}>{busy ? 'Procesando…' : 'Aceptar oferta'}</button>
+            <button className="button button-ghost" type="button" disabled={busy || offerExpired || isOfferExpired(offer.offer.expiresAt)} onClick={() => answerOffer(false)}>Rechazar</button>
+          </div>
+        </div>}
         {driverTrip ? <div className="driver-current-trip">
           <div className="banner banner-success"><span>✓</span><div><strong>{statusLabel(driverTrip.status)}</strong>{driverTrip.origin?.address} → {driverTrip.destination?.address}</div></div>
+          <TripCard trip={driverTrip} />
           {({ ASSIGNED: ['Ya estoy en camino', 'DRIVER_ARRIVING'], DRIVER_ARRIVING: ['Iniciar viaje', 'IN_PROGRESS'], IN_PROGRESS: ['Finalizar viaje', 'COMPLETED'] })[driverTrip.status] && <button className="button button-primary" type="button" onClick={advance}>{({ ASSIGNED: 'Ya estoy en camino', DRIVER_ARRIVING: 'Iniciar viaje', IN_PROGRESS: 'Finalizar viaje' })[driverTrip.status]} →</button>}
           {driverTrip.status !== 'COMPLETED' && <div className="location-actions">
             <span>{sharing ? locationMode === 'gps' ? 'Compartiendo GPS en tiempo real.' : 'Posición simulada cada 3 segundos.' : 'Compartí GPS real o simulá el recorrido.'}</span>
@@ -223,10 +292,80 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
               <button className="button button-ghost small-button" type="button" onClick={startGps}>{sharing && locationMode === 'gps' ? 'Detener GPS' : 'Usar GPS'}</button>
             </div>
           </div>}
-        </div> : <div className="empty-state"><div><span className="empty-icon">↗</span><strong>Tu recorrido aparecerá acá</strong><p>Al aceptar, podés avanzar sus etapas desde esta pantalla.</p></div></div>}
+        </div> : !offer && <div className="empty-state"><div><span className="empty-icon">↗</span><strong>Esperando ofertas</strong><p>Activá tu disponibilidad para recibir solicitudes automáticamente.</p></div></div>}
       </section>
     </div>
   </>;
+}
+
+function OfferExpiryCard({ offer, origin, destination, passengerName, estimatedAmount, currency, onExpired }) {
+  const [now, setNow] = useState(Date.now);
+  const [totalMs, setTotalMs] = useState(Math.max(1000, Number(offer.ttlSeconds) * 1000 || 1000));
+  const expiryNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    expiryNotifiedRef.current = false;
+    onExpired(false);
+    const expiresAt = Date.parse(offer.expiresAt);
+    const updateCountdown = () => {
+      const currentTime = Date.now();
+      setNow(currentTime);
+      if (!expiryNotifiedRef.current && (!Number.isFinite(expiresAt) || currentTime >= expiresAt)) {
+        expiryNotifiedRef.current = true;
+        onExpired(true);
+      }
+    };
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 250);
+    return () => clearInterval(timer);
+  }, [offer.expiresAt, onExpired]);
+
+  useEffect(() => {
+    setTotalMs(Math.max(1000, Number(offer.ttlSeconds) * 1000 || 1000));
+  }, [offer.expiresAt]);
+
+  const expiresAt = Date.parse(offer.expiresAt);
+  const remainingMs = Number.isFinite(expiresAt) ? Math.max(0, expiresAt - now) : 0;
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const progress = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
+  const urgent = remainingMs > 0 && remainingMs <= 5000;
+  const countdown = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`;
+
+  return <article className={`offer-expiry-card${urgent ? ' is-urgent' : ''}`}>
+    <div className="offer-expiry-heading">
+      <div className="offer-expiry-route">
+        <strong>Nueva oferta de viaje</strong>
+        <span>{origin} → {destination}</span>
+      </div>
+      <span className="offer-expiry-countdown" aria-live="polite">
+        {remainingMs > 0 ? `Vence en ${countdown}` : 'Oferta vencida'}
+      </span>
+    </div>
+    <div
+      className="offer-countdown-track"
+      role="progressbar"
+      aria-label="Tiempo restante para aceptar la oferta"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow={Math.round(progress)}
+    >
+      <div className="offer-countdown-fill" style={{ width: `${progress}%` }} />
+    </div>
+    <div className="offer-expiry-fare">
+      <span>Tarifa estimada para el pasajero</span>
+      <strong>{estimatedAmount == null ? 'No disponible' : money(estimatedAmount, currency)}</strong>
+    </div>
+    {passengerName && <p className="offer-expiry-hint">Pasajero: <strong>{passengerName}</strong></p>}
+    <p className="offer-expiry-hint">El importe final se calcula al terminar el viaje.</p>
+    <p className="offer-expiry-hint">
+      {remainingMs > 0 ? 'Respondé antes de que finalice el tiempo.' : 'Actualizando ofertas disponibles…'}
+    </p>
+  </article>;
+}
+
+function isOfferExpired(expiresAt) {
+  const timestamp = Date.parse(expiresAt);
+  return !Number.isFinite(timestamp) || timestamp <= Date.now();
 }
 
 function CheckRow({ done, label }) {

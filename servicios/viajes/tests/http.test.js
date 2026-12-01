@@ -15,6 +15,7 @@ const ubicaciones = {
 };
 
 const { crearTokenParaTest } = require('./test-jwt');
+const { RepositorioFlotaMemoria } = require('../../conductores/src/repositorio-flota');
 
 function crearToken(sub, extra = {}) {
   return crearTokenParaTest(sub, extra, SECRET);
@@ -61,6 +62,21 @@ function headers(token = crearToken(pasajeroId)) {
   };
 }
 
+function crearFlotaDisponible(conductorId) {
+  const repositorio = new RepositorioFlotaMemoria();
+  repositorio.perfiles.set(conductorId, {
+    id: conductorId,
+    habilitado: true,
+    disponible: true
+  });
+  repositorio.vehiculos.set(conductorId, {
+    id: crypto.randomUUID(),
+    conductorId,
+    plate: 'ABC123'
+  });
+  return repositorio;
+}
+
 function crearLectorSse(cuerpo) {
   const lector = cuerpo.getReader();
   const decodificador = new TextDecoder();
@@ -97,14 +113,24 @@ function crearLectorSse(cuerpo) {
 test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
   const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
-  const baseUrl = await iniciarApp(t, { modulo });
+  const driverId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const baseUrl = await iniciarApp(t, { modulo, repositorioFlota: crearFlotaDisponible(driverId) });
   const crear = await crearViajeRequest(baseUrl);
   assert.equal(crear.status, 201);
   assert.equal(crear.headers.get('x-correlation-id'), correlationId);
   const viaje = await crear.json();
   assert.equal(viaje.passengerId, pasajeroId);
-  assert.equal(viaje.status, 'REQUESTED');
+  assert.equal(viaje.status, 'DISPATCHING');
   assert.equal(viaje.origin.latitude, ubicaciones.origin.latitude);
+  const estimacion = await fetch(`${baseUrl}/api/v1/tarifas/estimacion`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(ubicaciones)
+  });
+  assert.equal(estimacion.status, 200);
+  const cotizacion = await estimacion.json();
+  assert.equal(viaje.estimatedAmount, cotizacion.amount);
+  assert.equal(viaje.currency, cotizacion.currency);
 
   const reintento = await crearViajeRequest(baseUrl);
   assert.equal(reintento.status, 201);
@@ -131,6 +157,98 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
   assert.deepEqual(await cancelacionRepetida.json(), cancelado);
   assert.equal(modulo.publicador.eventos.filter((evento) =>
     evento.eventType === 'TripCancelled').length, 1);
+});
+
+test('HTTP despacha ofertas al chofer disponible y permite seguimiento del chofer asignado', async (t) => {
+  const { crearModuloViajes } = require('../src/composicion');
+  const modulo = crearModuloViajes();
+  const app = crearServidor({
+    modulo,
+    secret: SECRET,
+    verificadorPostgres: { verificar: async () => {} }
+  });
+  const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const repositorioFlota = app.locals.repositorioFlota;
+  repositorioFlota.perfiles.set(conductorId, {
+    id: conductorId,
+    habilitado: true,
+    disponible: true
+  });
+  repositorioFlota.vehiculos.set(conductorId, {
+    id: crypto.randomUUID(),
+    conductorId,
+    plate: 'ABC123'
+  });
+  const servidor = app.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  t.after(() => new Promise((resolve, reject) => {
+    servidor.close((error) => error ? reject(error) : resolve());
+  }));
+  const baseUrl = `http://127.0.0.1:${servidor.address().port}`;
+
+  const crear = await crearViajeRequest(baseUrl);
+  assert.equal(crear.status, 201);
+  const viaje = await crear.json();
+  assert.equal(viaje.status, 'DISPATCHING');
+
+  const tokenConductor = crearToken(conductorId, { roles: ['chofer'] });
+  const oferta = await fetch(`${baseUrl}/api/v1/viajes/ofertas/actual`, {
+    headers: headers(tokenConductor)
+  });
+  assert.equal(oferta.status, 200);
+  const recibida = await oferta.json();
+  assert.equal(recibida.offer.driverId, conductorId);
+  assert.equal(recibida.trip.id, viaje.id);
+  assert.equal(recibida.trip.origin.address, ubicaciones.origin.address);
+
+  const ofertaAjena = await fetch(`${baseUrl}/api/v1/viajes/ofertas/actual`, {
+    headers: headers(crearToken(otroUsuarioId, { roles: ['chofer'] }))
+  });
+  assert.deepEqual(await ofertaAjena.json(), { offer: null, trip: null });
+
+  const asignacionManual = await fetch(`${baseUrl}/api/v1/viajes/${viaje.id}/asignacion`, {
+    method: 'POST',
+    headers: {
+      ...headers(crearToken(otroUsuarioId, { roles: ['chofer'] })),
+      'idempotency-key': crypto.randomUUID()
+    }
+  });
+  assert.equal(asignacionManual.status, 409);
+
+  const aceptar = await fetch(`${baseUrl}/api/v1/viajes/${viaje.id}/oferta`, {
+    method: 'POST',
+    headers: { ...headers(tokenConductor), 'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({ accept: true })
+  });
+  assert.equal(aceptar.status, 200);
+  const asignado = await aceptar.json();
+  assert.equal(asignado.trip.status, 'ASSIGNED');
+  assert.equal(asignado.trip.driverId, conductorId);
+  assert.equal(asignado.trip.passengerId, pasajeroId);
+
+  const actualizarUbicacion = await fetch(`${baseUrl}/api/v1/conductores/${conductorId}/ubicacion`, {
+    method: 'POST',
+    headers: { ...headers(tokenConductor), 'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({ latitude: -34.602, longitude: -58.38, accuracyMeters: 8 })
+  });
+  assert.equal(actualizarUbicacion.status, 200);
+
+  const ubicacionPasajero = await fetch(`${baseUrl}/api/v1/viajes/${viaje.id}/ubicacion`, {
+    headers: headers()
+  });
+  assert.equal(ubicacionPasajero.status, 200);
+  const seguimiento = await ubicacionPasajero.json();
+  assert.equal(seguimiento.location.latitude, -34.602);
+  assert.equal(Object.hasOwn(seguimiento, 'passengerLocation'), false);
+
+  const respuestaConductor = await fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.id}/seguimiento/eventos`,
+    { headers: headers(tokenConductor) }
+  );
+  const lector = crearLectorSse(respuestaConductor.body);
+  const instantanea = await lector.siguiente();
+  assert.equal(instantanea.data.location.latitude, -34.602);
+  await lector.lector.cancel();
 });
 
 test('HTTP valida entrada y devuelve errores con correlationId', async (t) => {
@@ -196,7 +314,8 @@ test('HTTP rechaza tokens ausentes, inválidos y actores sin permiso', async (t)
 });
 
 test('HTTP permite cancelar a un operador solo con el permiso del contrato', async (t) => {
-  const baseUrl = await iniciarApp(t);
+  const driverId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const baseUrl = await iniciarApp(t, { repositorioFlota: crearFlotaDisponible(driverId) });
   const crear = await crearViajeRequest(baseUrl);
   const viaje = await crear.json();
   const operador = crearToken(otroUsuarioId, {
@@ -344,6 +463,7 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
   assert.equal(completar.status, 200);
   const viajeCompletado = await completar.json();
   assert.equal(viajeCompletado.status, 'COMPLETED');
+  assert.equal(viajeCompletado.finalAmount, 500);
   assert.deepEqual(
     modulo.publicador.eventos.slice(-2).map((evento) => evento.eventType),
     ['TripStarted', 'TripCompleted']
@@ -358,6 +478,140 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
   );
   assert.equal(modulo.publicador.eventos.at(-1).payload.finalAmount, 500);
   assert.equal(modulo.publicador.eventos.at(-1).payload.currency, 'ARS');
+  const historial = await fetch(`${baseUrl}/api/v1/viajes/historial/conductor`, {
+    headers: headers(token)
+  });
+  assert.equal(historial.status, 200);
+  const viajesDelConductor = await historial.json();
+  assert.equal(viajesDelConductor.find((item) => item.id === creado.identificador).finalAmount, 500);
+});
+
+test('la oferta muestra el nombre del pasajero y el pasajero recibe chofer y vehículo al asignarse', async (t) => {
+  const repositorioFlota = new RepositorioFlotaMemoria();
+  const baseUrl = await iniciarApp(t, { repositorioFlota });
+  const registrar = async (name, role) => {
+    const respuesta = await fetch(`${baseUrl}/api/v1/identidad/registro`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-correlation-id': correlationId,
+        'idempotency-key': crypto.randomUUID()
+      },
+      body: JSON.stringify({
+        name,
+        email: `${crypto.randomUUID()}@appurbe.test`,
+        password: 'Prueba-segura-123',
+        role
+      })
+    });
+    assert.equal(respuesta.status, 201);
+    return respuesta.json();
+  };
+  const pasajero = await registrar('Pasajera Nombre Completo', 'pasajero');
+  const chofer = await registrar('Chofer Nombre Completo', 'chofer');
+  repositorioFlota.perfiles.set(chofer.user.id, {
+    id: chofer.user.id,
+    usuarioId: chofer.user.id,
+    licenseNumber: 'LIC-TEST',
+    licenseExpiresAt: '2030-01-01',
+    habilitado: true,
+    disponible: true
+  });
+  repositorioFlota.vehiculos.set(chofer.user.id, {
+    id: crypto.randomUUID(),
+    conductorId: chofer.user.id,
+    plate: 'ABC123',
+    brand: 'Toyota',
+    model: 'Corolla',
+    year: 2022,
+    capacity: 4
+  });
+
+  const crear = await crearViajeRequest(baseUrl, {
+    headers: {
+      ...headers(pasajero.accessToken),
+      'idempotency-key': crypto.randomUUID()
+    }
+  });
+  assert.equal(crear.status, 201);
+  const viaje = await crear.json();
+  const consultaOferta = await fetch(`${baseUrl}/api/v1/viajes/ofertas/actual`, {
+    headers: headers(chofer.accessToken)
+  });
+  assert.equal(consultaOferta.status, 200);
+  const oferta = await consultaOferta.json();
+  assert.equal(oferta.trip.id, viaje.id);
+  assert.equal(oferta.trip.passengerName, 'Pasajera Nombre Completo');
+
+  const aceptar = await fetch(`${baseUrl}/api/v1/viajes/${viaje.id}/oferta`, {
+    method: 'POST',
+    headers: headers(chofer.accessToken),
+    body: JSON.stringify({ accept: true })
+  });
+  assert.equal(aceptar.status, 200);
+  const asignado = await aceptar.json();
+  assert.equal(asignado.trip.driverName, 'Chofer Nombre Completo');
+  assert.deepEqual(asignado.trip.vehicle, {
+    plate: 'ABC123',
+    brand: 'Toyota',
+    model: 'Corolla',
+    year: 2022
+  });
+
+  const consultarComoPasajero = await fetch(`${baseUrl}/api/v1/viajes/${viaje.id}`, {
+    headers: headers(pasajero.accessToken)
+  });
+  const vistaPasajero = await consultarComoPasajero.json();
+  assert.equal(vistaPasajero.driverName, 'Chofer Nombre Completo');
+  assert.equal(vistaPasajero.vehicle.plate, 'ABC123');
+});
+
+test('el contrato recupera el estimado y el pago de viajes históricos sin tarifas guardadas', async (t) => {
+  const { crearModuloViajes } = require('../src/composicion');
+  const { CotizarViaje } = require('../../tarifas/src/cotizar-viaje');
+  const modulo = crearModuloViajes();
+  const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const creado = await modulo.casosUso.solicitar.ejecutar({
+    pasajeroId,
+    origen: {
+      latitud: ubicaciones.origin.latitude,
+      longitud: ubicaciones.origin.longitude,
+      direccion: ubicaciones.origin.address
+    },
+    destino: {
+      latitud: ubicaciones.destination.latitude,
+      longitud: ubicaciones.destination.longitude,
+      direccion: ubicaciones.destination.address
+    },
+    claveIdempotencia: crypto.randomUUID(),
+    idCorrelacion: correlationId
+  });
+  const viaje = await modulo.repositorio.buscarPorId(creado.identificador);
+  viaje.despachar().asignar(conductorId).llegarAlOrigen(conductorId)
+    .iniciarEnCurso(conductorId).finalizar(conductorId);
+  viaje.montoEstimado = null;
+  viaje.montoFinal = null;
+  await modulo.repositorio.guardar(viaje);
+  await modulo.casosUso.actualizarEstado.cobroSimulado.capturar({
+    tripId: viaje.identificador,
+    passengerId: pasajeroId,
+    amount: 1250,
+    currency: 'ARS',
+    claveIdempotencia: crypto.randomUUID()
+  });
+
+  const baseUrl = await iniciarApp(t, { modulo });
+  const respuesta = await fetch(`${baseUrl}/api/v1/viajes/${viaje.identificador}`, {
+    headers: headers()
+  });
+  assert.equal(respuesta.status, 200);
+  const contrato = await respuesta.json();
+  const cotizacion = new CotizarViaje().ejecutar({
+    origin: ubicaciones.origin,
+    destination: ubicaciones.destination
+  });
+  assert.equal(contrato.estimatedAmount, cotizacion.amount);
+  assert.equal(contrato.finalAmount, 1250);
 });
 
 test('HTTP permite que solo un conductor acepte el viaje y deduplica el reintento', async (t) => {
@@ -642,14 +896,26 @@ test('HTTP limita intentos de login y operaciones costosas con 429 y headers', a
 
   const cotizar = () => fetch(`${baseUrl}/api/v1/tarifas/estimacion`, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-correlation-id': correlationId
-    },
-    body: JSON.stringify({})
+    headers: headers(),
+    body: JSON.stringify(ubicaciones)
   });
-  assert.equal((await cotizar()).status, 401);
+  assert.equal((await cotizar()).status, 200);
   assert.equal((await cotizar()).status, 429);
+});
+
+test('HTTP permite 120 operaciones de viajes por minuto a cada usuario', async (t) => {
+  const baseUrl = await iniciarApp(t);
+  const consultarOfertas = (conductorId) => fetch(`${baseUrl}/api/v1/viajes/ofertas/actual`, {
+    headers: headers(crearToken(conductorId, { roles: ['chofer'] }))
+  });
+
+  for (let solicitud = 0; solicitud < 120; solicitud += 1) {
+    assert.equal((await consultarOfertas(pasajeroId)).status, 200);
+  }
+  const limitado = await consultarOfertas(pasajeroId);
+  assert.equal(limitado.status, 429);
+  assert.equal((await limitado.json()).code, 'RATE_LIMIT_EXCEEDED');
+  assert.equal((await consultarOfertas(otroUsuarioId)).status, 200);
 });
 
 test('el rate limit Redis se comparte entre instancias del servidor', {
@@ -666,7 +932,8 @@ test('el rate limit Redis se comparte entre instancias del servidor', {
     rateLimitPrefix,
     rateLimits: {
       identity: { limit: 10, windowMs: 60_000 },
-      login: { limit: 1, windowMs: 60_000 }
+      login: { limit: 1, windowMs: 60_000 },
+      viajes: { limit: 1, windowMs: 60_000 }
     }
   };
   const primeraInstancia = await iniciarApp(t, opciones);
@@ -684,6 +951,12 @@ test('el rate limit Redis se comparte entre instancias del servidor', {
   const limitado = await login(segundaInstancia);
   assert.equal(limitado.status, 429);
   assert.equal(limitado.headers.get('ratelimit-limit'), '1');
+
+  const consultarOfertas = (baseUrl) => fetch(`${baseUrl}/api/v1/viajes/ofertas/actual`, {
+    headers: headers(crearToken(pasajeroId, { roles: ['chofer'] }))
+  });
+  assert.equal((await consultarOfertas(primeraInstancia)).status, 200);
+  assert.equal((await consultarOfertas(segundaInstancia)).status, 429);
 });
 
 test('HTTP rechaza payloads de prototype pollution e inyección en credenciales', async (t) => {

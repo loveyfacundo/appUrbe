@@ -72,7 +72,7 @@ function crearEncabezadosSeguridad(produccion = process.env.NODE_ENV === 'produc
   });
 }
 
-function crearLimitador({ windowMs, limit, message, redisClient, prefix }) {
+function crearLimitador({ windowMs, limit, message, redisClient, prefix, keyGenerator }) {
   let conexionRedis;
   const store = redisClient
     ? new RedisStore({
@@ -97,6 +97,7 @@ function crearLimitador({ windowMs, limit, message, redisClient, prefix }) {
   return rateLimit({
     windowMs,
     limit,
+    ...(keyGenerator ? { keyGenerator } : {}),
     ...(store ? { store } : {}),
     standardHeaders: 'draft-6',
     legacyHeaders: false,

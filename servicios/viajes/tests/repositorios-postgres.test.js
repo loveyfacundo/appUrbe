@@ -73,13 +73,59 @@ test('guardar confirma viaje e historial en una única transacción', async () =
     { rows: [] }
   ]);
   const repositorio = new RepositorioViajesPostgres({ pool });
-  const viaje = crearViajePrueba();
+  const viaje = crearViajePrueba({ montoEstimado: 1350, moneda: 'ARS' });
   await repositorio.guardar(viaje);
   const sql = pool.consultas.map(({ texto }) => texto);
+  const insercionViaje = pool.consultas.find(({ texto }) => texto.includes('INSERT INTO viajes'));
+  assert.equal(insercionViaje.parametros[9], 1350);
+  assert.equal(insercionViaje.parametros[10], 'ARS');
   assert.equal(sql[0], 'BEGIN');
   assert.ok(sql.some((texto) => texto.includes('INSERT INTO bloqueos_cancelacion')));
   assert.ok(sql.some((texto) => texto.includes('INSERT INTO historial_estados_viaje')));
   assert.equal(sql.at(-1), 'COMMIT');
+});
+
+test('actualizarEstadoOperativo persiste el monto final del viaje', async () => {
+  const viajeInicial = {
+    id: '7d9f9e3e-4d4d-4c64-bc37-32f3d9b1ce4a',
+    pasajero_id: '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    conductor_id: '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    origen: { latitud: -34, longitud: -58, direccion: 'Origen' },
+    destino: { latitud: -35, longitud: -59, direccion: 'Destino' },
+    fecha_programada: null,
+    estado: 'IN_PROGRESS',
+    creado_en: '2026-01-01T00:00:00.000Z',
+    actualizado_en: '2026-01-01T00:00:00.000Z',
+    monto_estimado: 1350,
+    monto_final: null,
+    moneda: 'ARS'
+  };
+  const viajeFinalizado = {
+    ...viajeInicial,
+    estado: 'COMPLETED',
+    actualizado_en: '2026-01-01T00:00:01.000Z',
+    monto_final: 2250
+  };
+  const pool = crearPool([
+    { rows: [], rowCount: 1 },
+    { rows: [viajeInicial], rowCount: 1 },
+    { rows: [viajeFinalizado], rowCount: 1 },
+    { rows: [], rowCount: 1 },
+    { rows: [], rowCount: 1 }
+  ]);
+  const repositorio = new RepositorioViajesPostgres({ pool });
+  const viaje = await repositorio.actualizarEstadoOperativo({
+    identificadorViaje: viajeInicial.id,
+    actorId: viajeInicial.conductor_id,
+    estado: 'COMPLETED',
+    montoFinal: 2250,
+    moneda: 'ARS'
+  });
+  const actualizacion = pool.consultas.find(({ texto }) => texto.includes('UPDATE viajes'));
+  assert.equal(viaje.montoFinal, 2250);
+  assert.equal(viaje.moneda, 'ARS');
+  assert.equal(actualizacion.parametros[3], 2250);
+  assert.equal(actualizacion.parametros[4], 'ARS');
 });
 
 test('guardar agrega el evento al outbox y conserva idempotencia en la misma transacción', async () => {

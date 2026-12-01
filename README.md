@@ -31,9 +31,13 @@ La aplicación acepta CommonJS. Las versiones exactas quedan fijadas en
 Desde la raíz del repositorio:
 
 ```powershell
-Copy-Item .env.example .env
+npm run setup:local
 docker compose --env-file .env up --build
 ```
+
+`setup:local` crea `.env` a partir de `.env.example` si hace falta y genera
+claves locales seguras cuando todavía tienen los valores de ejemplo. Conserva
+las claves personalizadas existentes. No muestra ni sobrescribe sus valores.
 
 La API y el frontend compilado quedan disponibles en:
 
@@ -69,14 +73,43 @@ resultados de pruebas locales.
 
 ## Desarrollo local
 
-La API debe estar ejecutándose en `http://localhost:3000`. En otra terminal:
+El frontend de desarrollo usa Vite en `http://localhost:5173` y reenvía `/api`
+a `http://localhost:3000`. Elegí una sola forma de ejecutar esa API:
+
+### API en Docker Compose (recomendado)
+
+Desde la raíz, preparar `.env` y levantar Compose:
+
+```powershell
+npm run setup:local
+docker compose --env-file .env up --build -d
+```
+
+En otra terminal, iniciar Vite:
 
 ```powershell
 npm ci
 npm run dev
 ```
 
-La vista de desarrollo queda en `http://localhost:5173`.
+Confirmá que `docker compose ps` muestre `app` como `healthy` y abrí
+`http://localhost:5173`. Si la API no está disponible, revisá
+`docker compose logs --tail 100 app`.
+
+### API Node.js en el host
+
+Si preferís ejecutar la API con `npm start`, levantá solo las dependencias en
+Docker y ejecutá la API y Vite en terminales separadas:
+
+```powershell
+npm run setup:local
+docker compose --env-file .env up -d postgres rabbitmq redis
+npm start
+```
+
+En una tercera terminal, ejecutá `npm run dev`. Las URLs locales de PostgreSQL,
+Redis y RabbitMQ están definidas en `.env`; no inicies también el servicio
+`app` de Compose porque ambos modos usan el puerto `3000`.
 
 Para compilar y ejecutar la versión de producción local:
 
@@ -91,11 +124,13 @@ Copiar `.env.example` a `.env`. Las variables incluyen secretos de desarrollo,
 conexiones de PostgreSQL, RabbitMQ y Redis, puertos, límites de cancelación y
 configuración opcional de OpenTelemetry.
 
-Antes de usar el alta inicial del administrador hay que completar
-`IDENTITY_BOOTSTRAP_TOKEN` en `.env` y reiniciar el servicio:
+`npm run setup:local` genera automáticamente `IDENTITY_BOOTSTRAP_TOKEN` en
+`.env`. Para usar el alta inicial del administrador, consultá ese valor local
+en `.env` y envialo en el encabezado `X-Bootstrap-Token`. Si lo cambiás después
+de iniciar la aplicación, reiniciá el servicio.
 
 ```env
-IDENTITY_BOOTSTRAP_TOKEN=una-clave-local-segura
+IDENTITY_BOOTSTRAP_TOKEN=<valor-generado-localmente>
 ```
 
 No subir `.env` ni secretos reales al repositorio.
@@ -128,15 +163,27 @@ una dirección ficticia con formato válido, por ejemplo
 
 1. Levantar Docker Compose.
 2. Crear una cuenta de pasajero.
-3. Completar origen y destino y solicitar una estimación.
-4. Confirmar el viaje y copiar su ID.
-5. Crear una cuenta de chofer y completar perfil y vehículo.
-6. Crear el administrador inicial si todavía no existe.
-7. El administrador consulta el ID del usuario chofer y habilita su perfil.
-8. El chofer activa su disponibilidad y acepta el viaje compartido.
-9. El chofer inicia y finaliza las etapas o activa la posición simulada.
-10. El pasajero puede ver el estado y la posición mediante seguimiento SSE.
-11. Probar una cancelación desde el estado correspondiente para verificar la
+3. Completar origen y destino eligiendo una sugerencia por dirección o nombre
+   de lugar, y solicitar una estimación; no hace falta ingresar coordenadas.
+4. Crear una cuenta de chofer y completar perfil y vehículo.
+5. Crear el administrador inicial si todavía no existe.
+6. El administrador consulta el ID del usuario chofer y habilita su perfil.
+7. El chofer activa su disponibilidad.
+8. El pasajero confirma el viaje; la oferta aparece automáticamente en el panel
+   de un chofer disponible y este puede aceptarla sin ingresar un ID.
+9. El mapa vectorial usa el estilo Positron de OpenFreeMap, con atribución
+   visible a OpenMapTiles y OpenStreetMap; OSRM estima el recorrido vial,
+   consultando el punto de recogida y el destino elegidos. El chofer inicia y
+   finaliza las etapas o comparte su ubicación GPS. El pasajero y el chofer ven
+   el punto de recogida y la ubicación del chofer; la ubicación actual del
+   pasajero no se transmite en vivo. Si el pasajero elige su ubicación para
+   subir, Nominatim la convierte una vez en una dirección legible para mostrar
+   el punto elegido al chofer. El buscador permite localizar y elegir comercios
+   o direcciones por nombre mediante Photon y datos de OpenStreetMap; expande
+   acrónimos como «UTN», permite elegir entre las sedes encontradas y buscar
+   categorías comunes como cafeterías, restaurantes y farmacias. La cobertura
+   depende de los datos disponibles en OpenStreetMap.
+10. Probar una cancelación desde el estado correspondiente para verificar la
     penalidad configurada.
 
 ## Preparación y tests

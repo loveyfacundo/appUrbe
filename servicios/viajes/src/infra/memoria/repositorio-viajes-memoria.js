@@ -102,7 +102,7 @@ class RepositorioViajesMemoria extends RepositorioViajes {
     return viaje;
   }
 
-  async actualizarEstadoOperativo({ identificadorViaje, actorId, estado }) {
+  async actualizarEstadoOperativo({ identificadorViaje, actorId, estado, montoFinal, moneda }) {
     const viaje = await this.buscarPorId(identificadorViaje);
     if (!viaje) throw new RecursoNoEncontrado();
     if (viaje.conductorId !== actorId) {
@@ -110,7 +110,11 @@ class RepositorioViajesMemoria extends RepositorioViajes {
     }
     if (estado === ESTADOS.EN_ORIGEN) viaje.llegarAlOrigen(actorId);
     if (estado === ESTADOS.EN_CURSO) viaje.iniciarEnCurso(actorId);
-    if (estado === ESTADOS.FINALIZADO) viaje.finalizar(actorId);
+    if (estado === ESTADOS.FINALIZADO) {
+      viaje.finalizar(actorId);
+      viaje.montoFinal = montoFinal;
+      viaje.moneda = moneda;
+    }
     return this.guardar(viaje);
   }
 

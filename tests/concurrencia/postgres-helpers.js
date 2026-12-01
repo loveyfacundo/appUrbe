@@ -6,7 +6,7 @@ function datosViaje(identificadorViaje, pasajeroId = crypto.randomUUID()) {
     identificadorViaje,
     pasajeroId,
     JSON.stringify({ latitud: -34, longitud: -58, direccion: 'Origen' }),
-    JSON.stringify({ latitud: -35, longitud: -59, direccion: 'Destino' })
+    JSON.stringify({ latitud: -34.01, longitud: -58.01, direccion: 'Destino' })
   ];
 }
 

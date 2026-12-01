@@ -11,6 +11,7 @@ class GestorOfertas {
     repositorioViajes,
     repositorioOfertas = new RepositorioOfertasMemoria(),
     buscadorConductores,
+    aceptarAsignacion,
     ttlMs = Number(process.env.OFFER_TTL_SECONDS ?? 20) * 1000,
     temporizador = setTimeout,
     cancelarTemporizador = clearTimeout,
@@ -24,6 +25,7 @@ class GestorOfertas {
     this.repositorioOfertas = repositorioOfertas;
     this.repositorioViajes?.configurarRepositorioOfertas?.(repositorioOfertas);
     this.buscadorConductores = buscadorConductores;
+    this.aceptarAsignacion = aceptarAsignacion;
     this.ttlMs = ttlMs;
     this.temporizador = temporizador;
     this.cancelarTemporizador = cancelarTemporizador;
@@ -114,7 +116,8 @@ class GestorOfertas {
     conductorId,
     aceptar,
     asignarConductor,
-    claveIdempotencia
+    claveIdempotencia,
+    idCorrelacion
   }) {
     const viaje = await this.repositorioViajes.buscarPorId(identificadorViaje);
     if (!viaje) throw new ConflictoDeEstado('El viaje no existe');
@@ -147,9 +150,23 @@ class GestorOfertas {
     }
 
     if (aceptar) {
-      const resultado = asignarConductor
+      const resultadoAsignacion = asignarConductor
         ? await asignarConductor()
-        : await this._asignarConductorEnRepositorio(viaje, conductorId);
+        : this.aceptarAsignacion
+          ? await this.aceptarAsignacion({
+            identificadorViaje,
+            conductorId,
+            idCorrelacion
+          })
+          : await this._asignarConductorEnRepositorio(viaje, conductorId);
+      const resultado = asignarConductor
+        ? resultadoAsignacion
+        : {
+          tripId: resultadoAsignacion.tripId || resultadoAsignacion.identificador ||
+            identificadorViaje,
+          status: resultadoAsignacion.status || resultadoAsignacion.estado,
+          driverId: resultadoAsignacion.driverId || conductorId
+        };
       this._cancelarTemporizador(identificadorViaje);
       return this._guardarRespuestaIdempotente(
         claveIdempotencia,
@@ -258,6 +275,23 @@ class GestorOfertas {
   async tieneOfertaActiva(identificadorViaje) {
     const oferta = await this.repositorioOfertas.obtener(identificadorViaje);
     return oferta?.estado === 'ACTIVE' && oferta.venceEnMs > this.reloj();
+  }
+
+  tieneOferta(identificadorViaje) {
+    return this.temporizadores.has(identificadorViaje);
+  }
+
+  async conductoresConOfertaActiva() {
+    await this.procesarVencidas();
+    const ofertas = await this.repositorioOfertas.listarActivas();
+    return ofertas
+      .map((oferta) => oferta.candidatos[oferta.indice]?.id)
+      .filter(Boolean);
+  }
+
+  async cancelar(identificadorViaje) {
+    await this.repositorioOfertas.cancelar(identificadorViaje);
+    this._cancelarTemporizador(identificadorViaje);
   }
 
   cerrar() {

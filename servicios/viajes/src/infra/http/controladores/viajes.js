@@ -1,9 +1,14 @@
-const { validarUuid, ESTADOS } = require('../../../dominio/entidades/viaje');
+const {
+  validarUuid,
+  ESTADOS,
+  ESTADOS_VIAJE_ACTIVO
+} = require('../../../dominio/entidades/viaje');
 const { esChofer } = require('../../../dominio/actores');
 const {
   DependenciaNoDisponible,
   OperacionNoPermitida
 } = require('../../../dominio/errores/errores');
+const { CotizarViaje } = require('../../../../../tarifas/src/cotizar-viaje');
 const {
   validarClaveIdempotencia,
   validarSolicitudViaje,
@@ -13,7 +18,7 @@ const {
 } = require('../validadores/viajes');
 const { logger } = require('../../../../../../observabilidad/logger-json');
 
-function aContrato(viaje) {
+function aContratoBase(viaje) {
   const contrato = {
     id: viaje.identificador,
     passengerId: viaje.pasajeroId,
@@ -31,7 +36,10 @@ function aContrato(viaje) {
     status: viaje.estado,
     scheduledAt: viaje.fechaProgramada,
     createdAt: viaje.creadoEn,
-    updatedAt: viaje.actualizadoEn
+    updatedAt: viaje.actualizadoEn,
+    estimatedAmount: viaje.montoEstimado ?? null,
+    finalAmount: viaje.montoFinal ?? null,
+    currency: viaje.moneda || 'ARS'
   };
   if (viaje.cancelacion) {
     contrato.cancellation = {
@@ -46,6 +54,49 @@ function aContrato(viaje) {
       contrato.cancellation.actorId = viaje.cancelacion.actorId;
     }
   }
+  return contrato;
+}
+
+async function aContrato(viaje, {
+  repositorioFlota,
+  repositorioIdentidad,
+  cobroSimulado,
+  cotizador = new CotizarViaje()
+} = {}) {
+  if (!viaje) return null;
+  const contrato = aContratoBase(viaje);
+  const [passengerName, driverName, vehicle, pago] = await Promise.all([
+    repositorioIdentidad?.buscarNombrePorId(viaje.pasajeroId),
+    viaje.conductorId
+      ? repositorioIdentidad?.buscarNombrePorId(viaje.conductorId)
+      : null,
+    viaje.conductorId && !ESTADOS_TERMINALES.has(viaje.estado) &&
+      typeof repositorioFlota?.buscarVehiculo === 'function'
+      ? repositorioFlota.buscarVehiculo(viaje.conductorId)
+      : null,
+    viaje.estado === ESTADOS.FINALIZADO && viaje.montoFinal == null
+      ? cobroSimulado?.buscarPorViaje(viaje.identificador)
+      : null
+  ]);
+  if (viaje.montoEstimado == null) {
+    const estimacion = cotizador.ejecutar({
+      origin: { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud },
+      destination: { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud }
+    });
+    contrato.estimatedAmount = estimacion.amount;
+  }
+  if (viaje.montoFinal == null && pago?.status === 'CAPTURED') {
+    contrato.finalAmount = pago.amount;
+  }
+  contrato.currency = viaje.moneda || pago?.currency || 'ARS';
+  contrato.passengerName = passengerName;
+  contrato.driverName = driverName;
+  contrato.vehicle = vehicle ? {
+    plate: vehicle.plate,
+    brand: vehicle.brand,
+    model: vehicle.model,
+    year: vehicle.year
+  } : null;
   return contrato;
 }
 
@@ -74,8 +125,21 @@ function formatearEventoSse(tipo, identificador, datos) {
 
 function crearControladorViajes(casosUso, {
   intervaloSeguimientoMs = 1000,
-  gestorOfertas
+  gestorOfertas,
+  repositorioFlota,
+  repositorioViajes,
+  repositorioIdentidad,
+  cobroSimulado,
+  cotizador
 } = {}) {
+  const dependenciasContrato = {
+    repositorioFlota,
+    repositorioIdentidad,
+    cobroSimulado,
+    cotizador
+  };
+  const serializar = (viaje) => aContrato(viaje, dependenciasContrato);
+
   async function procesarRespuestaOferta(req, aceptar) {
     const parametros = extraerParamsEjecucion(req);
     if (!esChofer(req.actor)) {
@@ -84,7 +148,7 @@ function crearControladorViajes(casosUso, {
 
     if (!gestorOfertas) {
       if (aceptar) {
-        return aContrato(await casosUso.aceptarAsignacion.ejecutar(parametros));
+        return serializar(await casosUso.aceptarAsignacion.ejecutar(parametros));
       }
       throw new DependenciaNoDisponible('El despacho por ofertas no está disponible');
     }
@@ -94,15 +158,15 @@ function crearControladorViajes(casosUso, {
       conductorId: req.actor.identificador,
       aceptar,
       claveIdempotencia: parametros.claveIdempotencia,
+      idCorrelacion: parametros.idCorrelacion,
       asignarConductor: aceptar
-        ? async () => aContrato(await casosUso.aceptarAsignacion.ejecutar({
+        ? async () => serializar(await casosUso.aceptarAsignacion.ejecutar({
           ...parametros,
           requiereOferta: true
         }))
         : undefined
     });
   }
-
   return {
     solicitar: async (req, res) => {
       validarClaveIdempotencia(req.get('idempotency-key'));
@@ -123,16 +187,41 @@ function crearControladorViajes(casosUso, {
         claveIdempotencia: req.get('idempotency-key'),
         idCorrelacion: req.idCorrelacion
       });
-      const contrato = aContrato(viaje);
       const esProgramadoAFuturo = viaje.fechaProgramada &&
         Date.parse(viaje.fechaProgramada) > Date.now();
       if (gestorOfertas && !esProgramadoAFuturo) {
-        const despacho = await gestorOfertas.iniciar({
-          identificadorViaje: viaje.identificador
-        });
-        contrato.status = despacho.status;
+        const actual = await repositorioViajes.buscarPorId(viaje.identificador);
+        const ofertaActiva = await gestorOfertas.tieneOfertaActiva(viaje.identificador);
+        if ([ESTADOS.SOLICITADO, ESTADOS.DESPACHANDO].includes(actual?.estado) &&
+            !ofertaActiva) {
+          let candidatos;
+          if (repositorioFlota?.buscarCercanos) {
+            const cercanos = await repositorioFlota.buscarCercanos({
+              latitude: viaje.origen.latitud,
+              longitude: viaje.origen.longitud,
+              radiusMeters: 5000
+            });
+            const ofertados = new Set(await gestorOfertas.conductoresConOfertaActiva());
+            candidatos = [];
+            for (const conductor of cercanos) {
+              const conductorId = conductor.driverId || conductor.id;
+              if (!conductorId || ofertados.has(conductorId)) continue;
+              const historial = await repositorioViajes.buscarHistorialConductor(conductorId);
+              if (historial.some((item) => ESTADOS_VIAJE_ACTIVO.includes(item.estado))) continue;
+              candidatos.push({
+                id: conductorId,
+                distanceMeters: conductor.distanceMeters
+              });
+            }
+          }
+          await gestorOfertas.iniciar({
+            identificadorViaje: viaje.identificador,
+            candidatos
+          });
+        }
       }
-      return res.status(201).json(contrato);
+      const viajeActual = await repositorioViajes.buscarPorId(viaje.identificador);
+      return res.status(201).json(await serializar(viajeActual || viaje));
     },
 
     listarOfertas: async (req, res) => {
@@ -147,13 +236,63 @@ function crearControladorViajes(casosUso, {
       );
     },
 
+    ofertaActualConductor: async (req, res) => {
+      if (!esChofer(req.actor)) {
+        throw new OperacionNoPermitida('Solo un chofer puede consultar sus ofertas');
+      }
+      const ofertas = gestorOfertas
+        ? await gestorOfertas.listarParaConductor(req.actor.identificador)
+        : [];
+      const oferta = ofertas[0];
+      if (oferta) {
+        const viaje = await repositorioViajes.buscarPorId(oferta.tripId);
+        if (viaje?.estado === ESTADOS.DESPACHANDO) {
+          return res.status(200).json({
+            offer: {
+              driverId: req.actor.identificador,
+              expiresAt: oferta.expiresAt,
+              ttlSeconds: oferta.ttlSeconds
+            },
+            trip: await serializar(viaje)
+          });
+        }
+      }
+      const historial = await repositorioViajes.buscarHistorialConductor(req.actor.identificador);
+      const viajeActivo = historial
+        .filter((viaje) => ESTADOS_VIAJE_ACTIVO.includes(viaje.estado))
+        .sort((a, b) => Date.parse(b.actualizadoEn) - Date.parse(a.actualizadoEn))[0] || null;
+      return res.status(200).json({
+        offer: null,
+        trip: viajeActivo ? await serializar(viajeActivo) : null
+      });
+    },
+
+    responderOferta: async (req, res) => {
+      validarRespuestaOferta(req.body);
+      const respuesta = await procesarRespuestaOferta(req, req.body.accept);
+      if (req.body.accept) return res.status(200).json(respuesta);
+      return res.status(200).json({
+        tripId: respuesta.tripId,
+        status: respuesta.status
+      });
+    },
+
+    responderOfertaActual: async (req, res) => {
+      validarRespuestaOferta(req.body);
+      const respuesta = await procesarRespuestaOferta(req, req.body.accept);
+      return res.status(200).json({
+        offer: null,
+        trip: req.body.accept ? (respuesta.trip || respuesta) : null
+      });
+    },
+
     obtener: async (req, res) => {
       validarUuid(req.params.tripId, 'tripId');
       const viaje = await casosUso.obtener.ejecutar({
         identificadorViaje: req.params.tripId,
         actor: req.actor
       });
-      return res.status(200).json(aContrato(viaje));
+      return res.status(200).json(await serializar(viaje));
     },
 
     ubicacionChofer: async (req, res) => {
@@ -171,7 +310,7 @@ function crearControladorViajes(casosUso, {
         identificadorViaje: req.params.tripId,
         actor: req.actor
       });
-      return res.status(200).json(aContrato(viaje));
+      return res.status(200).json(await serializar(viaje));
     },
 
     eventosSeguimiento: async (req, res) => {
@@ -236,7 +375,8 @@ function crearControladorViajes(casosUso, {
         ...extraerParamsEjecucion(req),
         motivo: req.body.reason
       });
-      return res.status(200).json(aContrato(viaje));
+      await gestorOfertas?.cancelar(req.params.tripId);
+      return res.status(200).json(await serializar(viaje));
     },
 
     actualizarEstado: async (req, res) => {
@@ -247,7 +387,7 @@ function crearControladorViajes(casosUso, {
         distanciaRealKm: req.body.distanceKm,
         tiempoRealMin: req.body.durationMinutes
       });
-      return res.status(200).json(aContrato(viaje));
+      return res.status(200).json(await serializar(viaje));
     },
 
     aceptarAsignacion: async (req, res) => {
@@ -255,22 +395,12 @@ function crearControladorViajes(casosUso, {
       return res.status(200).json(respuesta);
     },
 
-    responderOferta: async (req, res) => {
-      validarRespuestaOferta(req.body);
-      const respuesta = await procesarRespuestaOferta(req, req.body.accept);
-      if (req.body.accept) return res.status(200).json(respuesta);
-      return res.status(200).json({
-        tripId: respuesta.tripId,
-        status: respuesta.status
-      });
-    },
-
     historialPasajero: async (req, res) => {
       const viajes = await casosUso.consultarHistorial.ejecutar({
         actor: req.actor,
         filtro: 'pasajero'
       });
-      return res.status(200).json(viajes.map(aContrato));
+      return res.status(200).json(await Promise.all(viajes.map(serializar)));
     },
 
     historialConductor: async (req, res) => {
@@ -278,14 +408,14 @@ function crearControladorViajes(casosUso, {
         actor: req.actor,
         filtro: 'conductor'
       });
-      return res.status(200).json(viajes.map(aContrato));
+      return res.status(200).json(await Promise.all(viajes.map(serializar)));
     },
 
     viajesEnCurso: async (req, res) => {
       const viajes = await casosUso.consultarViajesEnCurso.ejecutar({
         actor: req.actor
       });
-      return res.status(200).json(viajes.map(aContrato));
+      return res.status(200).json(await Promise.all(viajes.map(serializar)));
     }
   };
 }

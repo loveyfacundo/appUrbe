@@ -83,7 +83,14 @@ test('50 solicitudes HTTP concurrentes de cancelación y llegada conservan un es
     ]);
     const exitosas = respuestas.filter((respuesta) => respuesta.status === 200);
     const fallidas = respuestas.filter((respuesta) => respuesta.status === 409);
-    assert.ok(exitosas.length >= 1 && exitosas.length <= 2);
+    const erroresValidacion = await Promise.all(
+      respuestas.filter((respuesta) => respuesta.status === 422)
+        .map((respuesta) => respuesta.clone().text())
+    );
+    assert.ok(
+      exitosas.length >= 1 && exitosas.length <= 2,
+      `Se esperaban 1 o 2 respuestas exitosas; se recibieron: ${respuestas.map((respuesta) => respuesta.status).join(', ')}. Errores 422: ${erroresValidacion.join(' | ')}`
+    );
     assert.equal(fallidas.length, 50 - exitosas.length);
 
     const final = (await pool.query(

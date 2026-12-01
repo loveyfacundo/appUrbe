@@ -18,7 +18,7 @@ const {
   bloqueoEstaActivo
 } = require('../../dominio/politica-cancelaciones');
 
-const SQL_CAMPOS_VIAJE = 'id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en';
+const SQL_CAMPOS_VIAJE = 'id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en, monto_estimado, monto_final, moneda';
 
 const SQL_ASIGNAR_CONDUCTOR = `
   UPDATE viajes
@@ -149,7 +149,10 @@ function convertirFila(fila) {
     estado: fila.estado,
     creadoEn: new Date(fila.creado_en).toISOString(),
     actualizadoEn: new Date(fila.actualizado_en).toISOString(),
-    cancelacion: fila.cancelacion ?? null
+    cancelacion: fila.cancelacion ?? null,
+    montoEstimado: fila.monto_estimado == null ? null : Number(fila.monto_estimado),
+    montoFinal: fila.monto_final == null ? null : Number(fila.monto_final),
+    moneda: fila.moneda || 'ARS'
   });
 }
 
@@ -184,14 +187,16 @@ class RepositorioViajesPostgres extends RepositorioViajes {
       if (!anterior.rows[0]) verificarBloqueoActivo(filaLimite);
       await cliente.query(
         `INSERT INTO viajes
-          (id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en)
-         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9)
+          (id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en, monto_estimado, moneda)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (id) DO UPDATE SET
           conductor_id = EXCLUDED.conductor_id,
           origen = EXCLUDED.origen,
           destino = EXCLUDED.destino,
           fecha_programada = EXCLUDED.fecha_programada,
           estado = EXCLUDED.estado,
+          monto_estimado = EXCLUDED.monto_estimado,
+          moneda = EXCLUDED.moneda,
           actualizado_en = EXCLUDED.actualizado_en`,
         [
           viaje.identificador,
@@ -202,7 +207,9 @@ class RepositorioViajesPostgres extends RepositorioViajes {
           viaje.fechaProgramada,
           viaje.estado,
           viaje.creadoEn,
-          viaje.actualizadoEn
+          viaje.actualizadoEn,
+          viaje.montoEstimado,
+          viaje.moneda
         ]
       );
       if (!anterior.rows[0] || anterior.rows[0].estado !== viaje.estado) {
@@ -485,6 +492,8 @@ class RepositorioViajesPostgres extends RepositorioViajes {
     identificadorViaje,
     actorId,
     estado,
+    montoFinal,
+    moneda,
     evento,
     idempotencia
   }) {
@@ -505,10 +514,13 @@ class RepositorioViajesPostgres extends RepositorioViajes {
 
       const actualizado = await cliente.query(
         `UPDATE viajes
-            SET estado = $2, actualizado_en = $3
+            SET estado = $2,
+                actualizado_en = $3,
+                monto_final = COALESCE($4, monto_final),
+                moneda = COALESCE($5, moneda)
           WHERE id = $1
         RETURNING ${SQL_CAMPOS_VIAJE}`,
-        [identificadorViaje, viaje.estado, viaje.actualizadoEn]
+        [identificadorViaje, viaje.estado, viaje.actualizadoEn, montoFinal ?? null, moneda ?? null]
       );
       await registrarHistorial(cliente, {
         viajeId: identificadorViaje,

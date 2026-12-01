@@ -89,7 +89,21 @@ function validarUbicacion(ubicacion, campo) {
 }
 
 class Viaje {
-  constructor({ identificador, pasajeroId, origen, destino, fechaProgramada = null, conductorId = null, estado = ESTADOS.SOLICITADO, creadoEn, actualizadoEn, cancelacion = null }) {
+  constructor({
+    identificador,
+    pasajeroId,
+    origen,
+    destino,
+    fechaProgramada = null,
+    conductorId = null,
+    estado = ESTADOS.SOLICITADO,
+    creadoEn,
+    actualizadoEn,
+    cancelacion = null,
+    montoEstimado = null,
+    montoFinal = null,
+    moneda = 'ARS'
+  }) {
     validarUuid(identificador, 'identificador');
     validarUuid(pasajeroId, 'pasajeroId');
     validarUbicacion(origen, 'origen');
@@ -99,6 +113,15 @@ class Viaje {
     }
     if (!Object.values(ESTADOS).includes(estado)) {
       throw new ErrorDeValidacion('estado no es válido');
+    }
+    if (montoEstimado !== null && (!Number.isInteger(montoEstimado) || montoEstimado < 0)) {
+      throw new ErrorDeValidacion('montoEstimado debe ser un entero mayor o igual a cero o null');
+    }
+    if (montoFinal !== null && (!Number.isInteger(montoFinal) || montoFinal < 0)) {
+      throw new ErrorDeValidacion('montoFinal debe ser un entero mayor o igual a cero o null');
+    }
+    if (typeof moneda !== 'string' || !/^[A-Z]{3}$/.test(moneda)) {
+      throw new ErrorDeValidacion('moneda debe ser un código ISO 4217 de tres letras');
     }
     this.identificador = identificador;
     this.pasajeroId = pasajeroId;
@@ -110,6 +133,9 @@ class Viaje {
     this.creadoEn = creadoEn || new Date().toISOString();
     this.actualizadoEn = actualizadoEn || this.creadoEn;
     this.cancelacion = cancelacion;
+    this.montoEstimado = montoEstimado;
+    this.montoFinal = montoFinal;
+    this.moneda = moneda;
   }
 
   asignar(conductorId, ahora = new Date().toISOString()) {
@@ -199,6 +225,9 @@ class Viaje {
       estado: this.estado,
       creadoEn: this.creadoEn,
       actualizadoEn: this.actualizadoEn,
+      montoEstimado: this.montoEstimado,
+      montoFinal: this.montoFinal,
+      moneda: this.moneda,
       ...(this.cancelacion ? { cancelacion: { ...this.cancelacion } } : {})
     };
   }

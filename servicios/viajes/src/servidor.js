@@ -1,4 +1,5 @@
 const express = require('express');
+const { ipKeyGenerator } = require('express-rate-limit');
 const { crearAutenticacionJwt } = require('./infra/http/middlewares/autenticacion-jwt');
 const { establecerCorrelacion } = require('./infra/http/middlewares/correlacion');
 const { manejarErrores } = require('./infra/http/middlewares/manejo-errores');
@@ -57,13 +58,19 @@ function crearServidor({
     redisClient: clienteRedisRateLimit,
     prefix: `${rateLimitPrefix}identity:`
   });
-  const crearLimitadorCostoso = () => crearLimitador({
-    windowMs: rateLimits.expensive?.windowMs ?? 60 * 1000,
-    limit: rateLimits.expensive?.limit ?? 60,
-    message: 'Se superó el límite de operaciones. Intente nuevamente más tarde.',
-    redisClient: clienteRedisRateLimit,
-    prefix: `${rateLimitPrefix}expensive:`
-  });
+  const crearLimitadorOperaciones = (grupo, limitePredeterminado) => {
+    const configuracion = { ...rateLimits.expensive, ...rateLimits[grupo] };
+    return crearLimitador({
+      windowMs: configuracion.windowMs ?? 60 * 1000,
+      limit: configuracion.limit ?? limitePredeterminado,
+      message: 'Se superó el límite de operaciones. Intente nuevamente más tarde.',
+      redisClient: clienteRedisRateLimit,
+      prefix: `${rateLimitPrefix}${grupo}:`,
+      keyGenerator: (req) => req.actor?.identificador
+        ? `usuario:${req.actor.identificador}`
+        : ipKeyGenerator(req.ip)
+    });
+  };
   app.use(crearEncabezadosSeguridad());
   app.use(crearCors(corsOrigins));
   app.locals.modulo = modulo;
@@ -107,29 +114,37 @@ function crearServidor({
       });
     }
   });
-  app.use('/api/v1/viajes', crearLimitadorCostoso(), crearRutasViajes({
+  const autenticarIdentidad = crearAutenticacionJwt(secret);
+  app.use('/api/v1/viajes', crearRutasViajes({
     casosUso: {
       ...modulo.casosUso,
       consultarSeguimiento
     },
-    autenticar: crearAutenticacionJwt(secret),
-    intervaloSeguimientoMs,
-    gestorOfertas
-  }));
-  app.use('/api/v1/tarifas', crearLimitadorCostoso(), crearRutasTarifas({
+    gestorOfertas,
+    repositorioFlota,
+    repositorioViajes: modulo.repositorio,
+    repositorioIdentidad: servicioIdentidad.repositorio,
+    cobroSimulado: modulo.casosUso.actualizarEstado.cobroSimulado,
     cotizador,
-    autenticar: crearAutenticacionJwt(secret)
+    autenticar: autenticarIdentidad,
+    limitarOperaciones: crearLimitadorOperaciones('viajes', 120),
+    intervaloSeguimientoMs
   }));
-  const autenticarIdentidad = crearAutenticacionJwt(secret);
+  app.use('/api/v1/tarifas', crearRutasTarifas({
+    cotizador,
+    autenticar: autenticarIdentidad,
+    limitarOperaciones: crearLimitadorOperaciones('tarifas', 60)
+  }));
   app.use('/api/v1/identidad', limitarIdentidad, crearRutasIdentidad({
     servicio: servicioIdentidad,
     autenticar: autenticarIdentidad,
     limitarLogin,
     tokenAltaInicial: identityBootstrapToken
   }));
-  app.use(['/api/v1/conductores', '/api/v1/flota'], crearLimitadorCostoso(), crearRutasFlota({
+  app.use(['/api/v1/conductores', '/api/v1/flota'], crearRutasFlota({
     servicio: servicioFlota,
-    autenticar: autenticarIdentidad
+    autenticar: autenticarIdentidad,
+    limitarOperaciones: crearLimitadorOperaciones('flota', 120)
   }));
   app.use('/api/v1/viajes', (req, res, next) => {
     next(new ErrorDeDominio('NOT_FOUND', 'La ruta solicitada no existe', 404));

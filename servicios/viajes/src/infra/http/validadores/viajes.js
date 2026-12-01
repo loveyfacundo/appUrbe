@@ -54,9 +54,7 @@ const validarRespuestaOfertaEsquema = compilarEsquema({
   type: 'object',
   additionalProperties: false,
   required: ['accept'],
-  properties: {
-    accept: { type: 'boolean' }
-  }
+  properties: { accept: { type: 'boolean' } }
 });
 
 function validarClaveIdempotencia(valor) {

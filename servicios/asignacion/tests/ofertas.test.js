@@ -95,6 +95,39 @@ test('aceptar la oferta asigna al conductor y cancela el vencimiento', async () 
   assert.equal(temporizadorCancelado, true);
 });
 
+test('acepta ofertas mediante el caso de uso de asignación configurado', async () => {
+  const repositorio = new RepositorioViajesMemoria();
+  const viaje = crearViaje();
+  await repositorio.guardar(viaje);
+  const conductor = { id: crypto.randomUUID() };
+  let respuestaAsignacion;
+  const gestor = new GestorOfertas({
+    repositorioViajes: repositorio,
+    aceptarAsignacion: async (respuesta) => {
+      respuestaAsignacion = respuesta;
+      return { identificador: viaje.identificador, estado: 'ASSIGNED' };
+    },
+    temporizador: () => ({ id: 'timeout' }),
+    cancelarTemporizador: () => {}
+  });
+  await gestor.iniciar({ identificadorViaje: viaje.identificador, candidatos: [conductor] });
+
+  const resultado = await gestor.responder({
+    identificadorViaje: viaje.identificador,
+    conductorId: conductor.id,
+    aceptar: true,
+    idCorrelacion: 'correlacion'
+  });
+
+  assert.deepEqual(respuestaAsignacion, {
+    identificadorViaje: viaje.identificador,
+    conductorId: conductor.id,
+    idCorrelacion: 'correlacion'
+  });
+  assert.equal(resultado.status, 'ASSIGNED');
+  assert.equal(gestor.tieneOferta(viaje.identificador), false);
+});
+
 test('el vencimiento agota candidatos sin respuesta del cliente', async () => {
   const repositorio = new RepositorioViajesMemoria();
   const viaje = crearViaje();

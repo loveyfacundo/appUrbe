@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { Viaje } = require('../entidades/viaje');
+const { CotizarViaje } = require('../../../../tarifas/src/cotizar-viaje');
 const {
   validarClaveYCorrelacion,
   verificarIdempotencia,
@@ -8,10 +9,11 @@ const {
 } = require('./idempotencia-helper');
 
 class SolicitarViaje {
-  constructor({ repositorio, idempotencia, publicador }) {
+  constructor({ repositorio, idempotencia, publicador, cotizador = new CotizarViaje() }) {
     this.repositorio = repositorio;
     this.idempotencia = idempotencia;
     this.publicador = publicador;
+    this.cotizador = cotizador;
   }
 
   async ejecutar({ pasajeroId, origen, destino, fechaProgramada = null, claveIdempotencia, idCorrelacion }) {
@@ -26,12 +28,23 @@ class SolicitarViaje {
       await this.repositorio.verificarSinBloqueoCancelaciones(pasajeroId);
     }
 
-    const viaje = new Viaje({ identificador: crypto.randomUUID(), ...datos });
+    const cotizacion = this.cotizador.ejecutar({
+      origin: { latitude: origen.latitud, longitude: origen.longitud },
+      destination: { latitude: destino.latitud, longitude: destino.longitud }
+    });
+    const viaje = new Viaje({
+      identificador: crypto.randomUUID(),
+      ...datos,
+      montoEstimado: cotizacion.amount,
+      moneda: cotizacion.currency
+    });
     const evento = this.publicador.crearEvento('TripRequested', {
       tripId: viaje.identificador,
       passengerId: viaje.pasajeroId,
       origin: { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud, address: viaje.origen.direccion },
-      destination: { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud, address: viaje.destino.direccion }
+      destination: { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud, address: viaje.destino.direccion },
+      estimatedAmount: viaje.montoEstimado,
+      currency: viaje.moneda
     }, { idCorrelacion });
 
     await this.repositorio.guardar(

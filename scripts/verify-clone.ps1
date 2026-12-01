@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$RepositoryUrl = "",
   [string]$CloneDirectory = ""
 )
@@ -33,7 +33,7 @@ Invoke-CheckedCommand 'git' @('clone', '--quiet', $RepositoryUrl, $CloneDirector
 Set-Location $CloneDirectory
 
 try {
-  Copy-Item .env.example .env
+  Invoke-CheckedCommand 'npm' @('run', 'setup:local')
 
   Invoke-CheckedCommand 'docker' @('compose', '--env-file', '.env', 'down', '-v')
   Invoke-CheckedCommand 'docker' @('compose', '--env-file', '.env', 'up', '--build', '-d')

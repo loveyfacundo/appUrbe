@@ -22,6 +22,7 @@ COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 COPY observabilidad ./observabilidad
 COPY contratos ./contratos
 COPY servicios ./servicios
+COPY infraestructura/postgres/idempotencia.js ./infraestructura/postgres/idempotencia.js
 COPY infraestructura/postgres/migrations ./infraestructura/postgres/migrations
 
 USER node

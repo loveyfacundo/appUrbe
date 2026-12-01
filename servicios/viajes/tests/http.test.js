@@ -2,7 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
+const { crearComposicionServidor } = require('../src/composicion');
 const { crearServidor } = require('../src/servidor');
+const { GestorOfertas } = require('../../asignacion/src/gestionar-ofertas');
+const { RepositorioOfertasMemoria } = require('../../asignacion/src/repositorio-ofertas-memoria');
 
 const SECRET = 'clave-de-prueba-de-al-menos-32-caracteres';
 const pasajeroId = '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
@@ -40,16 +43,35 @@ function cambiarEstadoRequest(baseUrl, tripId, token, idempotencyKey, status, me
 }
 
 async function iniciarApp(t, opciones = {}) {
+  const {
+    modulo,
+    composicion: composicionInyectada,
+    secret = SECRET,
+    verificadorPostgres = { verificar: async () => {} },
+    repositorioFlota,
+    gestorOfertas = null,
+    ...opcionesServidor
+  } = opciones;
+  const composicion = composicionInyectada || crearComposicionServidor({
+    modulo,
+    secret,
+    verificadorPostgres,
+    repositorioFlota,
+    gestorOfertas
+  });
   const app = crearServidor({
-    secret: SECRET,
-    verificadorPostgres: { verificar: async () => {} },
-    ...opciones
+    ...opcionesServidor,
+    composicion,
+    secret
   });
   const servidor = app.listen(0, '127.0.0.1');
   await once(servidor, 'listening');
-  t.after(() => new Promise((resolve, reject) => {
-    servidor.close((error) => error ? reject(error) : resolve());
-  }));
+  t.after(async () => {
+    composicion.gestorOfertas?.cerrar();
+    await new Promise((resolve, reject) => {
+      servidor.close((error) => error ? reject(error) : resolve());
+    });
+  });
   return `http://127.0.0.1:${servidor.address().port}`;
 }
 
@@ -131,6 +153,227 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
   assert.deepEqual(await cancelacionRepetida.json(), cancelado);
   assert.equal(modulo.publicador.eventos.filter((evento) =>
     evento.eventType === 'TripCancelled').length, 1);
+});
+
+test('HTTP despacha por proximidad y permite consultar, rechazar y aceptar ofertas', async (t) => {
+  const { crearModuloViajes } = require('../src/composicion');
+  const modulo = crearModuloViajes();
+  const conductores = [
+    '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    '7a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765'
+  ];
+  let busqueda;
+  const repositorioFlota = {
+    buscarCercanos: async (consulta) => {
+      busqueda = consulta;
+      return conductores.map((driverId, indice) => ({
+        driverId,
+        distanceMeters: (indice + 1) * 100
+      }));
+    }
+  };
+  const composicion = crearComposicionServidor({
+    modulo,
+    secret: SECRET,
+    repositorioFlota,
+    verificadorPostgres: { verificar: async () => {} }
+  });
+  const baseUrl = await iniciarApp(t, { composicion });
+  const solicitud = await crearViajeRequest(baseUrl, {
+    headers: { 'idempotency-key': crypto.randomUUID() }
+  });
+  assert.equal(solicitud.status, 201);
+  const viaje = await solicitud.json();
+  assert.equal(viaje.status, 'DISPATCHING');
+  assert.deepEqual(busqueda, {
+    latitude: ubicaciones.origin.latitude,
+    longitude: ubicaciones.origin.longitude,
+    radiusMeters: 5000
+  });
+
+  const tokenPrimero = crearToken(conductores[0], { roles: ['chofer'] });
+  const tokenSegundo = crearToken(conductores[1], { roles: ['conductor'] });
+  const consultarOfertas = (token) => fetch(`${baseUrl}/api/v1/viajes/ofertas`, {
+    headers: headers(token)
+  });
+  const ofertasPrimero = await consultarOfertas(tokenPrimero);
+  assert.equal(ofertasPrimero.status, 200);
+  const [ofertaPrimera] = await ofertasPrimero.json();
+  assert.equal(ofertaPrimera.tripId, viaje.id);
+  assert.equal(ofertaPrimera.distanceMeters, 100);
+  assert.equal(ofertaPrimera.origin.address, ubicaciones.origin.address);
+  assert.deepEqual(await (await consultarOfertas(tokenSegundo)).json(), []);
+  const ofertasPasajero = await consultarOfertas(crearToken(pasajeroId, {
+    roles: ['pasajero']
+  }));
+  assert.equal(ofertasPasajero.status, 403);
+
+  const aceptarSinOferta = await fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.id}/ofertas/respuesta`,
+    {
+      method: 'POST',
+      headers: {
+        ...headers(tokenSegundo),
+        'idempotency-key': crypto.randomUUID()
+      },
+      body: JSON.stringify({ accept: true })
+    }
+  );
+  assert.equal(aceptarSinOferta.status, 409);
+  assert.equal((await (await consultarOfertas(tokenPrimero)).json()).length, 1);
+
+  const respuestaRechazo = await fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.id}/ofertas/respuesta`,
+    {
+      method: 'POST',
+      headers: {
+        ...headers(tokenPrimero),
+        'idempotency-key': crypto.randomUUID()
+      },
+      body: JSON.stringify({ accept: false })
+    }
+  );
+  assert.equal(respuestaRechazo.status, 200);
+  assert.deepEqual(await respuestaRechazo.json(), {
+    tripId: viaje.id,
+    status: 'DISPATCHING'
+  });
+  const [ofertaSegunda] = await (await consultarOfertas(tokenSegundo)).json();
+  assert.equal(ofertaSegunda.tripId, viaje.id);
+  assert.equal(ofertaSegunda.distanceMeters, 200);
+  assert.deepEqual(await (await consultarOfertas(tokenPrimero)).json(), []);
+
+  const claveAceptacion = crypto.randomUUID();
+  const responderAceptacion = () => fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.id}/ofertas/respuesta`,
+    {
+      method: 'POST',
+      headers: {
+        ...headers(tokenSegundo),
+        'idempotency-key': claveAceptacion
+      },
+      body: JSON.stringify({ accept: true })
+    }
+  );
+  const aceptada = await responderAceptacion();
+  assert.equal(aceptada.status, 200);
+  const viajeAsignado = await aceptada.json();
+  assert.equal(viajeAsignado.status, 'ASSIGNED');
+  assert.equal(viajeAsignado.driverId, conductores[1]);
+  const reintento = await responderAceptacion();
+  assert.equal(reintento.status, 200);
+  assert.deepEqual(await reintento.json(), viajeAsignado);
+  assert.deepEqual(await (await consultarOfertas(tokenSegundo)).json(), []);
+});
+
+test('HTTP vence una oferta y la entrega al siguiente conductor', async (t) => {
+  const { crearModuloViajes } = require('../src/composicion');
+  let ahora = 1000;
+  const repositorioOfertas = new RepositorioOfertasMemoria({ reloj: () => ahora });
+  const callbacks = [];
+  const modulo = crearModuloViajes();
+  const conductores = [
+    '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    '7a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765'
+  ];
+  const gestorOfertas = new GestorOfertas({
+    repositorioViajes: modulo.repositorio,
+    repositorioOfertas,
+    buscadorConductores: async () => conductores.map((id, indice) => ({
+      id,
+      distanceMeters: (indice + 1) * 100
+    })),
+    ttlMs: 15000,
+    reloj: () => ahora,
+    temporizador: (callback, delay) => {
+      const temporizador = { callback, delay };
+      callbacks.push(temporizador);
+      return temporizador;
+    },
+    cancelarTemporizador: () => {}
+  });
+  const composicion = crearComposicionServidor({
+    modulo,
+    secret: SECRET,
+    gestorOfertas,
+    repositorioOfertas,
+    repositorioFlota: {
+      buscarCercanos: async () => conductores.map((driverId, indice) => ({
+        driverId,
+        distanceMeters: (indice + 1) * 100
+      }))
+    },
+    verificadorPostgres: { verificar: async () => {} }
+  });
+  const baseUrl = await iniciarApp(t, { composicion });
+  const solicitud = await crearViajeRequest(baseUrl, {
+    headers: { 'idempotency-key': crypto.randomUUID() }
+  });
+  assert.equal(solicitud.status, 201);
+  const viaje = await solicitud.json();
+  const tokenPrimero = crearToken(conductores[0], { roles: ['chofer'] });
+  const tokenSegundo = crearToken(conductores[1], { roles: ['conductor'] });
+  const consultarOfertas = (token) => fetch(`${baseUrl}/api/v1/viajes/ofertas`, {
+    headers: headers(token)
+  });
+
+  assert.equal((await (await consultarOfertas(tokenPrimero)).json()).length, 1);
+  assert.deepEqual(await (await consultarOfertas(tokenSegundo)).json(), []);
+
+  ahora += 15000;
+  assert.equal((await (await consultarOfertas(tokenPrimero)).json()).length, 0);
+  const ofertasSegundo = await consultarOfertas(tokenSegundo);
+  assert.equal(ofertasSegundo.status, 200);
+  const [ofertaSegundo] = await ofertasSegundo.json();
+  assert.equal(ofertaSegundo.tripId, viaje.id);
+  assert.equal(ofertaSegundo.distanceMeters, 200);
+  assert.equal(callbacks[0].delay, 15000);
+});
+
+test('HTTP marca sin conductor si no hay ubicaciones cercanas vigentes', async (t) => {
+  const { crearModuloViajes } = require('../src/composicion');
+  const composicion = crearComposicionServidor({
+    modulo: crearModuloViajes(),
+    secret: SECRET,
+    repositorioFlota: {
+      buscarCercanos: async () => []
+    },
+    verificadorPostgres: { verificar: async () => {} }
+  });
+  const baseUrl = await iniciarApp(t, { composicion });
+  const respuesta = await crearViajeRequest(baseUrl, {
+    headers: { 'idempotency-key': crypto.randomUUID() }
+  });
+  assert.equal(respuesta.status, 201);
+  const viaje = await respuesta.json();
+  assert.equal(viaje.status, 'NO_DRIVERS_AVAILABLE');
+});
+
+test('HTTP no ofrece anticipadamente un viaje programado para el futuro', async (t) => {
+  const { crearModuloViajes } = require('../src/composicion');
+  let busquedaRealizada = false;
+  const composicion = crearComposicionServidor({
+    modulo: crearModuloViajes(),
+    secret: SECRET,
+    repositorioFlota: {
+      buscarCercanos: async () => {
+        busquedaRealizada = true;
+        return [];
+      }
+    },
+    verificadorPostgres: { verificar: async () => {} }
+  });
+  const baseUrl = await iniciarApp(t, { composicion });
+  const respuesta = await crearViajeRequest(baseUrl, {
+    headers: { 'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({
+      ...ubicaciones,
+      scheduledAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    })
+  });
+  assert.equal(respuesta.status, 201);
+  assert.equal((await respuesta.json()).status, 'REQUESTED');
+  assert.equal(busquedaRealizada, false);
 });
 
 test('HTTP valida entrada y devuelve errores con correlationId', async (t) => {
@@ -241,12 +484,18 @@ test('readiness check informa que PostgreSQL está disponible', async (t) => {
   const baseUrl = await iniciarApp(t, {
     verificadorPostgres: { verificar: async () => {} }
   });
-  const respuesta = await fetch(`${baseUrl}/health/ready`);
+  const [respuesta, alias] = await Promise.all([
+    fetch(`${baseUrl}/health/ready`),
+    fetch(`${baseUrl}/ready`)
+  ]);
   assert.equal(respuesta.status, 200);
-  assert.deepEqual(await respuesta.json(), {
+  const cuerpo = {
     status: 'ok',
     dependencies: { postgres: 'ok' }
-  });
+  };
+  assert.deepEqual(await respuesta.json(), cuerpo);
+  assert.equal(alias.status, 200);
+  assert.deepEqual(await alias.json(), cuerpo);
 });
 
 test('readiness check devuelve 503 si PostgreSQL no está disponible', async (t) => {
@@ -422,10 +671,14 @@ test('HTTP permite que solo un conductor acepte el viaje y deduplica el reintent
 test('HTTP protege ubicación y seguimiento del viaje por pasajero y conductor asignados', async (t) => {
   const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
-  const app = crearServidor({
+  const composicion = crearComposicionServidor({
     modulo,
     secret: SECRET,
     verificadorPostgres: { verificar: async () => {} }
+  });
+  const app = crearServidor({
+    composicion,
+    secret: SECRET,
   });
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const creado = await modulo.casosUso.solicitar.ejecutar({
@@ -501,11 +754,15 @@ test('HTTP protege ubicación y seguimiento del viaje por pasajero y conductor a
 test('SSE autoriza pasajero y conductor, actualiza y reconecta con una instantánea actual', async (t) => {
   const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
-  const app = crearServidor({
+  const composicion = crearComposicionServidor({
     modulo,
     secret: SECRET,
-    intervaloSeguimientoMs: 20,
     verificadorPostgres: { verificar: async () => {} }
+  });
+  const app = crearServidor({
+    composicion,
+    secret: SECRET,
+    intervaloSeguimientoMs: 20,
   });
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const creado = await modulo.casosUso.solicitar.ejecutar({
@@ -686,21 +943,51 @@ test('el rate limit Redis se comparte entre instancias del servidor', {
   assert.equal(limitado.headers.get('ratelimit-limit'), '1');
 });
 
-test('HTTP rechaza payloads de prototype pollution e inyección en credenciales', async (t) => {
+test('HTTP rechaza prototype pollution e inyección en campos de búsqueda', async (t) => {
   const baseUrl = await iniciarApp(t);
   const registro = await fetch(`${baseUrl}/api/v1/identidad/registro`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-correlation-id': correlationId },
     body: '{"name":"Usuario Seguro","email":"usuario@appurbe.test","password":"secreto123","__proto__":{"polluted":true}}'
   });
   assert.equal(registro.status, 422);
 
+  const constructorSuperior = await fetch(`${baseUrl}/api/v1/identidad/registro`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-correlation-id': correlationId },
+    body: JSON.stringify({
+      name: 'Usuario Seguro',
+      email: 'constructor@appurbe.test',
+      password: 'secreto123',
+      constructor: { prototype: { polluted: true } }
+    })
+  });
+  assert.equal(constructorSuperior.status, 422);
+
+  const constructorAnidado = await crearViajeRequest(baseUrl, {
+    body: JSON.stringify({
+      ...ubicaciones,
+      origin: {
+        ...ubicaciones.origin,
+        constructor: { prototype: { polluted: true } }
+      }
+    })
+  });
+  assert.equal(constructorAnidado.status, 422);
+  assert.equal(({}).polluted, undefined);
+
   const correoMalicioso = await fetch(`${baseUrl}/api/v1/identidad/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-correlation-id': correlationId },
     body: JSON.stringify({ email: "' OR 1=1 --", password: 'secreto123' })
   });
   assert.equal(correoMalicioso.status, 422);
+
+  const busquedaMaliciosa = await fetch(
+    `${baseUrl}/api/v1/conductores/disponibles/cercanos?latitude=-34.6037&longitude=-58.3816&radiusMeters=1%20OR%201%3D1`,
+    { headers: headers(crearToken(pasajeroId, { roles: ['administrador'] })) }
+  );
+  assert.equal(busquedaMaliciosa.status, 422);
 
   const idConductor = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const perfil = await fetch(`${baseUrl}/api/v1/conductores/perfil`, {

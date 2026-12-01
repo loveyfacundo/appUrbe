@@ -3,6 +3,7 @@ const {
   OperacionNoPermitida
 } = require('../errores/errores');
 const { esChofer } = require('../actores');
+const { logger } = require('../../../../../observabilidad/logger-json');
 const {
   validarClaveYCorrelacion,
   verificarIdempotencia,
@@ -69,12 +70,12 @@ class AceptarAsignacion {
           respuesta: viaje.toJSON()
         });
       } finally {
-        console.info(JSON.stringify({
+        logger.info('trip.assignment.completed', {
           metric: 'trip_assignment_duration_ms',
           tripId: identificadorViaje,
           correlationId: idCorrelacion,
           durationMs: Number((performance.now() - inicio).toFixed(2))
-        }));
+        });
       }
     });
   }

@@ -1,10 +1,17 @@
 const { validarUuid, ESTADOS } = require('../../../dominio/entidades/viaje');
+const { esChofer } = require('../../../dominio/actores');
+const {
+  DependenciaNoDisponible,
+  OperacionNoPermitida
+} = require('../../../dominio/errores/errores');
 const {
   validarClaveIdempotencia,
   validarSolicitudViaje,
   validarCancelacion,
-  validarActualizacionEstado
+  validarActualizacionEstado,
+  validarRespuestaOferta
 } = require('../validadores/viajes');
+const { logger } = require('../../../../../../observabilidad/logger-json');
 
 function aContrato(viaje) {
   const contrato = {
@@ -65,7 +72,37 @@ function formatearEventoSse(tipo, identificador, datos) {
   return `id: ${identificador}\nevent: ${tipo}\ndata: ${JSON.stringify(datos)}\n\n`;
 }
 
-function crearControladorViajes(casosUso, { intervaloSeguimientoMs = 1000 } = {}) {
+function crearControladorViajes(casosUso, {
+  intervaloSeguimientoMs = 1000,
+  gestorOfertas
+} = {}) {
+  async function procesarRespuestaOferta(req, aceptar) {
+    const parametros = extraerParamsEjecucion(req);
+    if (!esChofer(req.actor)) {
+      throw new OperacionNoPermitida('Solo un conductor puede responder a una oferta');
+    }
+
+    if (!gestorOfertas) {
+      if (aceptar) {
+        return aContrato(await casosUso.aceptarAsignacion.ejecutar(parametros));
+      }
+      throw new DependenciaNoDisponible('El despacho por ofertas no está disponible');
+    }
+
+    return gestorOfertas.responder({
+      identificadorViaje: parametros.identificadorViaje,
+      conductorId: req.actor.identificador,
+      aceptar,
+      claveIdempotencia: parametros.claveIdempotencia,
+      asignarConductor: aceptar
+        ? async () => aContrato(await casosUso.aceptarAsignacion.ejecutar({
+          ...parametros,
+          requiereOferta: true
+        }))
+        : undefined
+    });
+  }
+
   return {
     solicitar: async (req, res) => {
       validarClaveIdempotencia(req.get('idempotency-key'));
@@ -86,7 +123,28 @@ function crearControladorViajes(casosUso, { intervaloSeguimientoMs = 1000 } = {}
         claveIdempotencia: req.get('idempotency-key'),
         idCorrelacion: req.idCorrelacion
       });
-      return res.status(201).json(aContrato(viaje));
+      const contrato = aContrato(viaje);
+      const esProgramadoAFuturo = viaje.fechaProgramada &&
+        Date.parse(viaje.fechaProgramada) > Date.now();
+      if (gestorOfertas && !esProgramadoAFuturo) {
+        const despacho = await gestorOfertas.iniciar({
+          identificadorViaje: viaje.identificador
+        });
+        contrato.status = despacho.status;
+      }
+      return res.status(201).json(contrato);
+    },
+
+    listarOfertas: async (req, res) => {
+      if (!esChofer(req.actor)) {
+        throw new OperacionNoPermitida('Solo un conductor puede consultar sus ofertas');
+      }
+      if (!gestorOfertas) {
+        throw new DependenciaNoDisponible('El despacho por ofertas no está disponible');
+      }
+      return res.status(200).json(
+        await gestorOfertas.listarParaConductor(req.actor.identificador)
+      );
     },
 
     obtener: async (req, res) => {
@@ -155,7 +213,9 @@ function crearControladorViajes(casosUso, { intervaloSeguimientoMs = 1000 } = {}
             }
           }
         } catch (error) {
-          console.error('No se pudo actualizar el seguimiento SSE', error);
+          logger.error('trip.followup.update.failed', error, {
+            tripId: req.params.tripId
+          });
           clearInterval(temporizador);
           if (!res.writableEnded) {
             res.write(formatearEventoSse('error', numeroEvento + 1, {
@@ -191,8 +251,18 @@ function crearControladorViajes(casosUso, { intervaloSeguimientoMs = 1000 } = {}
     },
 
     aceptarAsignacion: async (req, res) => {
-      const viaje = await casosUso.aceptarAsignacion.ejecutar(extraerParamsEjecucion(req));
-      return res.status(200).json(aContrato(viaje));
+      const respuesta = await procesarRespuestaOferta(req, true);
+      return res.status(200).json(respuesta);
+    },
+
+    responderOferta: async (req, res) => {
+      validarRespuestaOferta(req.body);
+      const respuesta = await procesarRespuestaOferta(req, req.body.accept);
+      if (req.body.accept) return res.status(200).json(respuesta);
+      return res.status(200).json({
+        tripId: respuesta.tripId,
+        status: respuesta.status
+      });
     },
 
     historialPasajero: async (req, res) => {

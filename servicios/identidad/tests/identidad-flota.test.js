@@ -380,13 +380,18 @@ test('el servidor usa PostgreSQL para registrar y autenticar usuarios', {
   skip: !process.env.TEST_DATABASE_URL
 }, async () => {
   const { Pool } = require('pg');
+  const { crearComposicionServidor } = require('../../viajes/src/composicion');
   const { crearServidor } = require('../../viajes/src/servidor');
   const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
   let userId;
-  const app = crearServidor({
+  const composicion = crearComposicionServidor({
     modulo: { pool },
     secret,
     verificadorPostgres: { verificar: async () => {} }
+  });
+  const app = crearServidor({
+    composicion,
+    secret
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -439,9 +444,11 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
   skip: !process.env.TEST_DATABASE_URL
 }, async () => {
   const { Pool } = require('pg');
+  const { crearModuloViajes, crearComposicionServidor } = require('../../viajes/src/composicion');
   const { crearServidor } = require('../../viajes/src/servidor');
   const esquema = `test_identidad_${crypto.randomUUID().replace(/-/g, '')}`;
   const poolAdministrativo = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  let modulo;
   let pool;
   let server;
   try {
@@ -453,11 +460,17 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
     await aplicarMigraciones(pool);
 
     const bootstrapToken = crypto.randomBytes(32).toString('hex');
+    modulo = crearModuloViajes({ pool });
+    const composicion = crearComposicionServidor({
+      modulo,
+      secret,
+      verificadorPostgres: { verificar: async () => {} }
+    });
     const app = crearServidor({
-      modulo: { pool },
+      composicion,
       secret,
       identityBootstrapToken: bootstrapToken,
-      verificadorPostgres: { verificar: async () => {} }
+      rateLimitPrefix: `test-identidad-flota:${crypto.randomUUID()}:`
     });
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -754,13 +767,20 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
     );
     assert.deepEqual(await candidatosSinChofer.json(), []);
   } finally {
-    if (server) {
-      await new Promise((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
-      });
+    try {
+      if (server) {
+        await new Promise((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        });
+      }
+      await poolAdministrativo.query(`DROP SCHEMA IF EXISTS ${esquema} CASCADE`);
+    } finally {
+      try {
+        if (modulo) await modulo.cerrar();
+        else if (pool) await pool.end();
+      } finally {
+        await poolAdministrativo.end();
+      }
     }
-    if (pool) await pool.end();
-    await poolAdministrativo.query(`DROP SCHEMA IF EXISTS ${esquema} CASCADE`);
-    await poolAdministrativo.end();
   }
 });

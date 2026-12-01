@@ -1,14 +1,24 @@
 const express = require('express');
 const { crearControladorViajes } = require('../controladores/viajes');
 
-function crearRutasViajes({ casosUso, autenticar, intervaloSeguimientoMs = 1000 }) {
+function crearRutasViajes({
+  casosUso,
+  autenticar,
+  intervaloSeguimientoMs = 1000,
+  gestorOfertas
+}) {
   const router = express.Router();
-  const controlador = crearControladorViajes(casosUso, { intervaloSeguimientoMs });
+  const controlador = crearControladorViajes(casosUso, {
+    intervaloSeguimientoMs,
+    gestorOfertas
+  });
   router.use(autenticar);
   router.get('/historial/pasajero', controlador.historialPasajero);
   router.get('/historial/conductor', controlador.historialConductor);
   router.get('/operador/en-curso', controlador.viajesEnCurso);
+  router.get('/ofertas', controlador.listarOfertas);
   router.post('/', controlador.solicitar);
+  router.post('/:tripId/ofertas/respuesta', controlador.responderOferta);
   router.get('/:tripId/ubicacion', controlador.ubicacionChofer);
   router.get('/:tripId/seguimiento/eventos', controlador.eventosSeguimiento);
   router.get('/:tripId/seguimiento', controlador.seguimientoConductor);

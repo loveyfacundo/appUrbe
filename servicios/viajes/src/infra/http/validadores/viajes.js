@@ -50,6 +50,15 @@ const validarActualizacionEsquema = compilarEsquema({
   }
 });
 
+const validarRespuestaOfertaEsquema = compilarEsquema({
+  type: 'object',
+  additionalProperties: false,
+  required: ['accept'],
+  properties: {
+    accept: { type: 'boolean' }
+  }
+});
+
 function validarClaveIdempotencia(valor) {
   if (!valor) throw new ErrorDeValidacion('Idempotency-Key es obligatorio');
   try {
@@ -82,9 +91,14 @@ function validarActualizacionEstado(body) {
   return validarActualizacionEsquema(body);
 }
 
+function validarRespuestaOferta(body) {
+  return validarRespuestaOfertaEsquema(body);
+}
+
 module.exports = {
   validarClaveIdempotencia,
   validarSolicitudViaje,
   validarCancelacion,
-  validarActualizacionEstado
+  validarActualizacionEstado,
+  validarRespuestaOferta
 };

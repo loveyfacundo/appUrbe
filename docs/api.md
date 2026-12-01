@@ -62,10 +62,12 @@ servidor.
 | GET | `/api/v1/viajes/ofertas` | Chofer |
 | POST | `/api/v1/viajes/:tripId/ofertas/respuesta` | Chofer al que se ofreció el viaje |
 | GET | `/api/v1/viajes/:tripId` | Pasajero dueño, chofer asignado u operador |
-| GET | `/api/v1/viajes/:tripId/ubicacion` | Pasajero dueño o chofer asignado |
+| GET | `/api/v1/viajes/:tripId/ubicacion` | Pasajero dueño |
 | GET | `/api/v1/viajes/:tripId/seguimiento` | Pasajero dueño o chofer asignado |
 | GET | `/api/v1/viajes/:tripId/seguimiento/eventos` | Pasajero dueño o chofer asignado, SSE |
-| POST | `/api/v1/viajes/:tripId/asignacion` | Chofer con una oferta activa |
+| GET | `/api/v1/viajes/ofertas/actual` | Chofer |
+| POST | `/api/v1/viajes/:tripId/oferta` | Chofer destinatario |
+| POST | `/api/v1/viajes/:tripId/asignacion` | Chofer con una oferta activa (ruta compatible) |
 | POST | `/api/v1/viajes/:tripId/cancelacion` | Pasajero, chofer asignado u operador |
 | PATCH | `/api/v1/viajes/:tripId/estado` | Chofer asignado u operador autorizado |
 | GET | `/api/v1/viajes/historial/pasajero` | Pasajero |
@@ -94,14 +96,17 @@ Al crear un viaje inmediato, el servidor busca choferes con ubicación vigente
 dentro de un radio de 5 km del origen, ordenados por distancia mediante PostGIS.
 La respuesta mantiene `201` y refleja `DISPATCHING` si se emitió una oferta, o
 `NO_DRIVERS_AVAILABLE` si no hay candidatos. Los choferes consultan sus ofertas
-pendientes con `GET /api/v1/viajes/ofertas`; el resultado contiene el origen,
-el destino, la distancia y el vencimiento, pero no datos del pasajero.
+pendientes con `GET /api/v1/viajes/ofertas/actual`; la respuesta incluye la
+oferta vigente y el viaje con origen, destino, tarifa estimada y datos del
+pasajero. `GET /api/v1/viajes/ofertas` se conserva como ruta compatible y
+devuelve la lista de ofertas sin datos del pasajero.
 Una solicitud con `scheduledAt` futuro permanece en `REQUESTED`; el despacho
 programado automático no forma parte de este flujo.
 
-El chofer ofrecido acepta o rechaza con `POST
-/api/v1/viajes/:tripId/ofertas/respuesta`, usando `Idempotency-Key` y un cuerpo
-`{"accept":true}` o `{"accept":false}`. Al rechazar o vencer la oferta, el
+El chofer ofrecido acepta o rechaza con `POST /api/v1/viajes/:tripId/oferta`,
+usando `Idempotency-Key` y un cuerpo `{"accept":true}` o `{"accept":false}`.
+La ruta compatible `POST /api/v1/viajes/:tripId/ofertas/respuesta` conserva el
+formato anterior de respuesta. Al rechazar o vencer la oferta, el
 despacho pasa al siguiente candidato cercano. La aceptación valida y marca la oferta como aceptada en la misma transacción
 que asigna el viaje. Con PostgreSQL, el orden de candidatos, destinatario y
 vencimiento se persisten en `ofertas_asignacion` y las ofertas activas se
@@ -126,6 +131,28 @@ Ejemplo de actualización de estado:
 }
 ```
 
+Respuesta a una oferta:
+
+```json
+{
+  "accept": true
+}
+```
+
+Los viajes nuevos se ofrecen automáticamente a conductores disponibles. La
+oferta actual incluye el punto de recogida y el destino; el conductor no tiene
+que ingresar el ID del viaje. Incluye la tarifa estimada calculada por el
+servidor y el nombre completo del pasajero. El precio enviado por el navegador
+no se considera autoritativo.
+
+Los contratos de viaje devuelven `estimatedAmount` y `currency`; al completar
+el recorrido también devuelven `finalAmount`. Los historiales incluyen el
+monto por viaje y el nombre de la otra persona. Cuando hay un chofer asignado,
+el pasajero también recibe `driverName` y, durante el viaje activo, `vehicle`
+(marca, modelo, año y patente). El acceso a estos datos sigue limitado a los participantes
+autorizados del viaje. El total del historial suma únicamente viajes completados
+con monto final registrado.
+
 ## Estados y códigos comunes
 
 Estados: `REQUESTED`, `DISPATCHING`, `ASSIGNED`, `DRIVER_ARRIVING`,
@@ -145,6 +172,11 @@ Estados: `REQUESTED`, `DISPATCHING`, `ASSIGNED`, `DRIVER_ARRIVING`,
 | `429` | Límite de solicitudes excedido |
 | `503` | Dependencia o servicio no disponible |
 
+Los límites se cuentan por minuto y por usuario autenticado, separados entre
+viajes, flota y cotizaciones. Viajes y flota permiten 120 solicitudes por
+minuto; cotizaciones, 60. No hay un límite diario por chofer y la actividad de
+un usuario no consume el cupo de otro.
+
 La cancelación usa una clave de idempotencia única por intención. Reutilizar la
 misma clave con otro viaje o motivo se rechaza.
 
@@ -159,3 +191,6 @@ se corta, el cliente debe volver a conectarse y recibe nuevamente una
 instantánea antes de continuar con actualizaciones.
 
 Solo el pasajero dueño y el chofer asignado pueden recibir el seguimiento.
+El mapa del chofer muestra el punto de recogida indicado por el pasajero y la
+ubicación en vivo del propio chofer. La ubicación actual del pasajero no se
+transmite.

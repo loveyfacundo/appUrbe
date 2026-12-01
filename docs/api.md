@@ -59,13 +59,15 @@ servidor.
 | Método | Ruta | Acceso |
 |---|---|---|
 | POST | `/api/v1/viajes` | Pasajero |
+| GET | `/api/v1/viajes/ofertas` | Chofer |
+| POST | `/api/v1/viajes/:tripId/ofertas/respuesta` | Chofer al que se ofreció el viaje |
 | GET | `/api/v1/viajes/:tripId` | Pasajero dueño, chofer asignado u operador |
 | GET | `/api/v1/viajes/:tripId/ubicacion` | Pasajero dueño |
 | GET | `/api/v1/viajes/:tripId/seguimiento` | Pasajero dueño o chofer asignado |
 | GET | `/api/v1/viajes/:tripId/seguimiento/eventos` | Pasajero dueño o chofer asignado, SSE |
 | GET | `/api/v1/viajes/ofertas/actual` | Chofer |
 | POST | `/api/v1/viajes/:tripId/oferta` | Chofer destinatario |
-| POST | `/api/v1/viajes/:tripId/asignacion` | Chofer |
+| POST | `/api/v1/viajes/:tripId/asignacion` | Chofer con una oferta activa (ruta compatible) |
 | POST | `/api/v1/viajes/:tripId/cancelacion` | Pasajero, chofer asignado u operador |
 | PATCH | `/api/v1/viajes/:tripId/estado` | Chofer asignado u operador autorizado |
 | GET | `/api/v1/viajes/historial/pasajero` | Pasajero |
@@ -89,6 +91,27 @@ Ejemplo de solicitud:
   "scheduledAt": null
 }
 ```
+
+Al crear un viaje inmediato, el servidor busca choferes con ubicación vigente
+dentro de un radio de 5 km del origen, ordenados por distancia mediante PostGIS.
+La respuesta mantiene `201` y refleja `DISPATCHING` si se emitió una oferta, o
+`NO_DRIVERS_AVAILABLE` si no hay candidatos. Los choferes consultan sus ofertas
+pendientes con `GET /api/v1/viajes/ofertas/actual`; la respuesta incluye la
+oferta vigente y el viaje con origen, destino, tarifa estimada y datos del
+pasajero. `GET /api/v1/viajes/ofertas` se conserva como ruta compatible y
+devuelve la lista de ofertas sin datos del pasajero.
+Una solicitud con `scheduledAt` futuro permanece en `REQUESTED`; el despacho
+programado automático no forma parte de este flujo.
+
+El chofer ofrecido acepta o rechaza con `POST /api/v1/viajes/:tripId/oferta`,
+usando `Idempotency-Key` y un cuerpo `{"accept":true}` o `{"accept":false}`.
+La ruta compatible `POST /api/v1/viajes/:tripId/ofertas/respuesta` conserva el
+formato anterior de respuesta. Al rechazar o vencer la oferta, el
+despacho pasa al siguiente candidato cercano. La aceptación valida y marca la oferta como aceptada en la misma transacción
+que asigna el viaje. Con PostgreSQL, el orden de candidatos, destinatario y
+vencimiento se persisten en `ofertas_asignacion` y las ofertas activas se
+recuperan al iniciar el servicio. Sin `DATABASE_URL`, el adaptador en memoria
+se conserva para desarrollo y pruebas, y las ofertas no sobreviven a reinicios.
 
 Ejemplo de cancelación:
 

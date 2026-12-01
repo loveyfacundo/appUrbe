@@ -7,10 +7,23 @@ const DIRECTORIO_MIGRACIONES = path.resolve(
   '../../../../../infraestructura/postgres/migrations'
 );
 
+function obtenerArchivosMigracion(directorio = DIRECTORIO_MIGRACIONES) {
+  const directorioBase = fs.realpathSync(directorio);
+  const entradas = fs.readdirSync(directorioBase, {
+    withFileTypes: true
+  });
+
+  return entradas
+    .filter((entrada) =>
+      entrada.isFile() &&
+      /^\d+.*\.sql$/i.test(entrada.name)
+    )
+    .map((entrada) => entrada.name)
+    .sort();
+}
+
 async function aplicarMigraciones(pool) {
-  const directorioBase = fs.realpathSync(
-    DIRECTORIO_MIGRACIONES
-  );
+  const directorioBase = fs.realpathSync(DIRECTORIO_MIGRACIONES);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS esquema_migraciones (
@@ -19,19 +32,7 @@ async function aplicarMigraciones(pool) {
     )
   `);
 
-  const entradas = fs.readdirSync(directorioBase, {
-    withFileTypes: true
-  });
-
-  const archivos = entradas
-    .filter((entrada) =>
-      entrada.isFile() &&
-      /^\d+.*\.sql$/i.test(entrada.name)
-    )
-    .map((entrada) => entrada.name)
-    .sort();
-
-  for (const archivo of archivos) {
+  for (const archivo of obtenerArchivosMigracion(directorioBase)) {
     const rutaMigracion = path.resolve(
       directorioBase,
       archivo
@@ -79,5 +80,6 @@ async function aplicarMigraciones(pool) {
 
 module.exports = {
   aplicarMigraciones,
+  obtenerArchivosMigracion,
   DIRECTORIO_MIGRACIONES
 };

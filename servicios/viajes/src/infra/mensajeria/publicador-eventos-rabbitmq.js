@@ -1,5 +1,6 @@
 const { DependenciaNoDisponible } = require('../../dominio/errores/errores');
 const { crearEvento } = require('./evento');
+const { logger } = require('../../../../../observabilidad/logger-json');
 const {
   EXCHANGE_EVENTOS,
   EXCHANGE_ERRORES,
@@ -117,12 +118,11 @@ class PublicadorEventosRabbitMQ {
         }
       }
     }
-    console.error(JSON.stringify({
+    logger.error('rabbitmq.publish.failed', ultimoError, {
       component: 'rabbitmq-publisher',
       eventType: evento.eventType,
-      correlationId: evento.correlationId,
-      error: ultimoError?.name || 'Error'
-    }));
+      correlationId: evento.correlationId
+    });
     throw new DependenciaNoDisponible(`RabbitMQ no confirmó la publicación de ${evento.eventType}`);
   }
 

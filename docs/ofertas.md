@@ -1,31 +1,31 @@
 # Ofertas de asignación
 
+Al solicitar un viaje inmediato, se buscan conductores habilitados con ubicación
+vigente y cercanos al origen. Se excluyen quienes tengan un viaje activo o una
+oferta pendiente. El servidor envía las ofertas de a una; el chofer puede
+aceptar o rechazar desde su panel sin ingresar el ID del viaje.
+
+El panel consulta su oferta en `GET /api/v1/viajes/ofertas/actual` y responde
+en `POST /api/v1/viajes/:tripId/oferta` con `{"accept": true}` o
+`{"accept": false}`. Las rutas anteriores `GET /api/v1/viajes/ofertas` y
+`POST /api/v1/viajes/:tripId/ofertas/respuesta` se mantienen por compatibilidad.
+
 Cada oferta expira en el servidor aunque el cliente del conductor se desconecte.
-El vencimiento consulta al siguiente candidato y, cuando no quedan candidatos,
-deja el viaje en `NO_DRIVERS_AVAILABLE`.
+Al rechazarse o vencer, se ofrece el viaje al siguiente candidato; cuando no
+quedan candidatos, el viaje pasa a `NO_DRIVERS_AVAILABLE`. El plazo se configura
+con `OFFER_TTL_SECONDS`, que acepta valores enteros de 15 a 30 segundos y tiene
+un valor predeterminado de 20. El servidor es la fuente de verdad para aceptar
+o vencer la oferta.
 
-Al solicitar un viaje, se consultan los conductores habilitados y disponibles
-que no tengan otro viaje activo ni una oferta pendiente. Las ofertas se envían
-de a una y el chofer puede aceptarlas o rechazarlas desde su panel; no necesita
-el ID del viaje. El panel consulta su oferta actual en
-`GET /api/v1/viajes/ofertas/actual` y responde en
-`POST /api/v1/viajes/:tripId/oferta` con `{"accept": true}` o
-`{"accept": false}`.
+Con PostgreSQL, las ofertas, candidatos, destinatario actual y vencimiento se
+guardan en `ofertas_asignacion`. El servicio recupera ofertas activas al iniciar,
+y la asignación del viaje y la aceptación se confirman en una sola transacción.
+Sin `DATABASE_URL`, se usa el adaptador en memoria, cuyas ofertas pendientes no
+se restauran después de reiniciar el proceso.
 
-La oferta muestra la tarifa estimada calculada en el servidor y el nombre
-completo del pasajero. Al aceptar, el contrato de viaje también incluye el
-nombre del chofer y los datos del vehículo; el monto final se fija al completar
-el recorrido según la distancia y el tiempo reales.
-
-La ubicación en vivo que se comparte durante el viaje es la del chofer. El
-chofer ve el punto de recogida elegido por el pasajero, pero la ubicación actual
-del pasajero no se transmite ni se guarda.
-
-El plazo se configura con `OFFER_TTL_SECONDS`, que acepta valores enteros de
-15 a 30 segundos. El valor predeterminado es 20 segundos. Los valores fuera del
-rango se rechazan al crear el gestor de ofertas. El panel del chofer muestra
-los segundos restantes y una barra de progreso; el servidor sigue siendo la
-fuente de verdad para aceptar o vencer la oferta.
-
-El gestor de ofertas mantiene las ofertas activas en memoria del proceso; si
-se reinicia el servidor, las ofertas pendientes no se restauran.
+La oferta presenta la tarifa estimada calculada por el servidor y el nombre del
+pasajero. Al aceptar, el viaje incluye el nombre del chofer y los datos del
+vehículo; el monto final se fija al completar el recorrido según la distancia y
+el tiempo reales. Durante el viaje se comparte la ubicación del chofer y el
+punto de recogida elegido por el pasajero; la ubicación actual del pasajero no
+se transmite ni se guarda.

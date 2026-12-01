@@ -1,6 +1,9 @@
 const { monitorEventLoopDelay } = require('node:perf_hooks');
 const { Pool } = require('pg');
-const { crearModuloViajes } = require('../../servicios/viajes/src/composicion');
+const {
+  crearModuloViajes,
+  crearComposicionServidor
+} = require('../../servicios/viajes/src/composicion');
 const { crearServidor } = require('../../servicios/viajes/src/servidor');
 const { BloqueadorMemoria } = require('../../servicios/viajes/src/infra/memoria/bloqueador-memoria');
 const { PublicadorEventosSimulado } = require('../../servicios/viajes/src/infra/mensajeria/publicador-eventos-simulado');
@@ -82,12 +85,16 @@ async function iniciar() {
   const repositorioFlota = estrategia === 'naive'
     ? new RepositorioFlotaPostgresIngenuo({ pool })
     : new RepositorioFlotaPostgres({ pool });
-  const app = crearServidor({
+  const composicion = crearComposicionServidor({
     modulo,
     secret: process.env.BENCH_JWT_SECRET,
-    identityBootstrapToken: process.env.BENCH_BOOTSTRAP_TOKEN,
     repositorioFlota,
     verificadorPostgres: { verificar: () => pool.query('SELECT 1') }
+  });
+  const app = crearServidor({
+    composicion,
+    secret: process.env.BENCH_JWT_SECRET,
+    identityBootstrapToken: process.env.BENCH_BOOTSTRAP_TOKEN
   });
 
   histogramaLag.enable();

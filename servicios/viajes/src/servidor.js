@@ -1,55 +1,48 @@
 const express = require('express');
-const crypto = require('node:crypto');
 const { ipKeyGenerator } = require('express-rate-limit');
-const { GestorOfertas } = require('../../asignacion/src/gestionar-ofertas');
-const { crearModuloViajes } = require('./composicion');
 const { crearAutenticacionJwt } = require('./infra/http/middlewares/autenticacion-jwt');
 const { establecerCorrelacion } = require('./infra/http/middlewares/correlacion');
 const { manejarErrores } = require('./infra/http/middlewares/manejo-errores');
 const { crearRutasViajes } = require('./infra/http/rutas/viajes');
 const { ErrorDeDominio } = require('./dominio/errores/errores');
-const { crearVerificadorPostgres } = require('./infra/db/verificador-postgres');
 const {
   crearCors,
   crearEncabezadosSeguridad,
   crearLimitador
 } = require('./infra/http/middlewares/seguridad');
-const { CotizarViaje } = require('../../tarifas/src/cotizar-viaje');
 const { crearRutasTarifas } = require('../../tarifas/src/rutas-tarifas');
-const { ServicioIdentidad } = require('../../identidad/src/servicio-identidad');
 const { crearRutasIdentidad } = require('../../identidad/src/rutas-identidad');
-const { ServicioFlota } = require('../../conductores/src/servicio-flota');
 const { crearRutasFlota } = require('../../conductores/src/rutas-flota');
-const {
-  RepositorioIdentidadMemoria,
-  RepositorioIdentidadPostgres
-} = require('../../identidad/src/repositorio-identidad');
-const {
-  RepositorioFlotaMemoria,
-  RepositorioFlotaPostgres
-} = require('../../conductores/src/repositorio-flota');
-const { ConsultarSeguimientoViaje } = require('./dominio/casos-uso/consultar-seguimiento-viaje');
+const { logger } = require('../../../observabilidad/logger-json');
 
 function crearServidor({
-  modulo,
+  composicion,
   secret = process.env.JWT_SECRET,
   identityBootstrapToken = process.env.IDENTITY_BOOTSTRAP_TOKEN,
   intervaloSeguimientoMs = 1000,
   corsOrigins,
   rateLimits = {},
   rateLimitRedisClient,
-  rateLimitPrefix = 'appurbe:rate-limit:',
-  verificadorPostgres,
-  repositorioFlota: repositorioFlotaInyectado,
-  gestorOfertas: gestorOfertasInyectado
+  rateLimitPrefix = 'appurbe:rate-limit:'
 } = {}) {
-  const moduloReal = modulo || crearModuloViajes();
-  const clienteRedisRateLimit = rateLimitRedisClient || moduloReal.clienteRedis;
+  if (!composicion) {
+    throw new TypeError('crearServidor requiere las dependencias de crearComposicionServidor');
+  }
+  const {
+    modulo,
+    repositorioFlota,
+    repositorioOfertas,
+    servicioFlota,
+    servicioIdentidad,
+    cotizador,
+    consultarSeguimiento,
+    gestorOfertas,
+    verificadorPostgres
+  } = composicion;
+  const clienteRedisRateLimit = rateLimitRedisClient || modulo.clienteRedis;
   if (process.env.NODE_ENV === 'production' && !clienteRedisRateLimit) {
     throw new Error('REDIS_URL es obligatorio en producción para compartir los límites de solicitudes');
   }
-  const verificadorReal = verificadorPostgres ||
-    crearVerificadorPostgres({ pool: moduloReal.pool || undefined });
   const app = express();
   const limitarLogin = crearLimitador({
     windowMs: rateLimits.login?.windowMs ?? 15 * 60 * 1000,
@@ -80,57 +73,30 @@ function crearServidor({
   };
   app.use(crearEncabezadosSeguridad());
   app.use(crearCors(corsOrigins));
-  const repositorioFlota = repositorioFlotaInyectado || (moduloReal.pool
-    ? new RepositorioFlotaPostgres({ pool: moduloReal.pool })
-    : new RepositorioFlotaMemoria());
-  const repositorioIdentidad = moduloReal.pool
-    ? new RepositorioIdentidadPostgres({ pool: moduloReal.pool })
-    : new RepositorioIdentidadMemoria();
-  const servicioIdentidad = new ServicioIdentidad({
-    secret,
-    repositorio: repositorioIdentidad
-  });
-  const cotizador = new CotizarViaje();
-  const servicioFlota = new ServicioFlota({ repositorio: repositorioFlota });
-  const consultarSeguimiento = new ConsultarSeguimientoViaje({
-    repositorioViajes: moduloReal.repositorio,
-    repositorioUbicaciones: repositorioFlota
-  });
-  const gestorOfertas = gestorOfertasInyectado || new GestorOfertas({
-    repositorioViajes: moduloReal.repositorio,
-    aceptarAsignacion: ({ identificadorViaje, conductorId, idCorrelacion }) =>
-      moduloReal.casosUso.aceptarAsignacion.ejecutar({
-        identificadorViaje,
-        actor: { identificador: conductorId, roles: ['chofer'], permisos: [] },
-        claveIdempotencia: crypto.randomUUID(),
-        idCorrelacion
-      })
-  });
-  app.locals.modulo = moduloReal;
-  app.locals.gestorOfertas = gestorOfertas;
+  app.locals.modulo = modulo;
   app.locals.servicioFlota = servicioFlota;
   app.locals.repositorioFlota = repositorioFlota;
-  app.locals.verificadorPostgres = verificadorReal;
+  app.locals.repositorioOfertas = repositorioOfertas;
+  app.locals.gestorOfertas = gestorOfertas;
+  app.locals.verificadorPostgres = verificadorPostgres;
   app.use((req, res, next) => {
-    if (req.path === '/api/v1/viajes' ||
-        req.path.startsWith('/api/v1/viajes/') ||
-        req.path === '/api/v1/tarifas' ||
-        req.path.startsWith('/api/v1/tarifas/') ||
-        req.path.startsWith('/api/v1/identidad') ||
-        req.path.startsWith('/api/v1/conductores') ||
-        req.path.startsWith('/api/v1/flota')) {
-      return establecerCorrelacion(req, res, next);
-    }
-    return next();
+    const requiereCorrelacion = req.path === '/api/v1/viajes' ||
+      req.path.startsWith('/api/v1/viajes/') ||
+      req.path === '/api/v1/tarifas' ||
+      req.path.startsWith('/api/v1/tarifas/') ||
+      req.path.startsWith('/api/v1/identidad') ||
+      req.path.startsWith('/api/v1/conductores') ||
+      req.path.startsWith('/api/v1/flota');
+    return establecerCorrelacion(req, res, next, { requerido: requiereCorrelacion });
   });
   app.use(express.json({ limit: '100kb' }));
   app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
-  app.get('/health/ready', async (req, res) => {
+  app.get(['/health/ready', '/ready'], async (req, res) => {
     const dependencies = new Map();
     try {
-      await verificadorReal.verificar();
+      await verificadorPostgres.verificar();
       dependencies.set('postgres', 'ok');
-      for (const dependency of await moduloReal.verificar?.() || []) {
+      for (const dependency of await modulo.verificar?.() || []) {
         dependencies.set(dependency, 'ok');
       }
       return res.status(200).json({
@@ -139,7 +105,9 @@ function crearServidor({
       });
     } catch (error) {
       dependencies.set(error.dependencia || 'postgres', 'unavailable');
-      console.error('Una dependencia no está disponible', error);
+      logger.error('dependency.readiness.failed', error, {
+        dependency: error.dependencia || 'postgres'
+      });
       return res.status(503).json({
         status: 'unavailable',
         dependencies: Object.fromEntries(dependencies)
@@ -149,15 +117,15 @@ function crearServidor({
   const autenticarIdentidad = crearAutenticacionJwt(secret);
   app.use('/api/v1/viajes', crearRutasViajes({
     casosUso: {
-      ...moduloReal.casosUso,
+      ...modulo.casosUso,
       consultarSeguimiento
     },
     gestorOfertas,
     repositorioFlota,
-    repositorioIdentidad,
-    cobroSimulado: moduloReal.casosUso.actualizarEstado.cobroSimulado,
+    repositorioViajes: modulo.repositorio,
+    repositorioIdentidad: servicioIdentidad.repositorio,
+    cobroSimulado: modulo.casosUso.actualizarEstado.cobroSimulado,
     cotizador,
-    repositorioViajes: moduloReal.repositorio,
     autenticar: autenticarIdentidad,
     limitarOperaciones: crearLimitadorOperaciones('viajes', 120),
     intervaloSeguimientoMs

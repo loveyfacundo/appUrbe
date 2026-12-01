@@ -1,3 +1,5 @@
+const { logger } = require('../../../../../observabilidad/logger-json');
+
 class DespachadorOutbox {
   constructor({ repositorio, publicador, intervaloMs = 1000 }) {
     this.repositorio = repositorio;
@@ -23,7 +25,7 @@ class DespachadorOutbox {
         const huboErrores = await this.drenar();
         this.programar(huboErrores ? Math.min(this.intervaloMs * 5, 10000) : this.intervaloMs);
       } catch (error) {
-        console.error('Falló el despacho del outbox', error.name);
+        logger.error('outbox.dispatch.failed', error);
         this.programar(Math.min(this.intervaloMs * 5, 10000));
       }
     }, esperaMs);
@@ -50,13 +52,12 @@ class DespachadorOutbox {
         } catch (error) {
           huboErrores = true;
           await this.repositorio.liberar(evento.eventId, error);
-          console.error(JSON.stringify({
+          logger.error('outbox.publish.failed', error, {
             component: 'outbox-dispatcher',
             eventId: evento.eventId,
             eventType: evento.eventType,
-            correlationId: evento.correlationId,
-            error: error.name
-          }));
+            correlationId: evento.correlationId
+          });
         }
       }
       if (huboErrores || eventos.length < 25) return huboErrores;

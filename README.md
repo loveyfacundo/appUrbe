@@ -1,293 +1,119 @@
 # AppUrbe
 
-AppUrbe es una plataforma backend de viajes desarrollada con Node.js 22 y
-Express. Permite registrar pasajeros y choferes, calcular tarifas en el
-servidor, solicitar y asignar viajes, seguirlos en tiempo real y aplicar reglas
-de cancelación, penalidades y bloqueo por cancelaciones repetidas.
+AppUrbe es una plataforma backend de viajes desarrollada en Node.js 22, Express 5 y CommonJS.
+Permite registrar y autenticar pasajeros, choferes, operadores y administradores con JWT y Argon2id.
+Calcula tarifas en el servidor y despacha viajes cercanos usando PostgreSQL/PostGIS, Redis y RabbitMQ.
+Controla concurrencia, idempotencia y vencimiento de ofertas en servidor, con seguimiento en tiempo real vía SSE.
+Implementa la variante de cancelaciones y penalidades configurables con bloqueo temporal ante reincidencia.
 
-El proyecto usa PostgreSQL/PostGIS para persistencia y búsquedas geográficas,
-Redis para bloqueos y límites de solicitudes, RabbitMQ para eventos y Docker
-Compose para levantar los servicios auxiliares. Incluye una interfaz React
-opcional para demostrar el recorrido completo.
+**Comisión 2 (Siesta) — Grupo 5:** Lovey Facundo, Vernengo Hipólito  
+**Variante E:** Cancelaciones y penalidades (alcance completo, sin exenciones de 6.4 ni 6.5).  
+**Requisitos:** Git, Node.js 22 LTS, npm, Docker Desktop (Docker Compose) y PowerShell en Windows (o `pwsh`).
 
-## Integrantes y variante
+---
 
-- Comisión 2 (Turno siesta/tarde)
-- Grupo 5: Lovey Facundo, Vernengo Hipólito 
-- Variante obligatoria: cancelaciones y penalidades
+## Arranque desde un clon limpio
 
-## Requisitos
-
-- Node.js 22 LTS
-- npm
-- Docker Desktop con Docker Compose
-- PowerShell en Windows
-
-La aplicación acepta CommonJS. Las versiones exactas quedan fijadas en
-`package-lock.json`.
-
-## Arranque desde cero
-
-Desde la raíz del repositorio:
+Secuencia exacta para levantar, preparar, testear y probar la aplicación en una máquina limpia desde PowerShell:
 
 ```powershell
-npm run setup:local
-docker compose --env-file .env up --build
+git clone https://github.com/loveyfacundo/appUrbe.git
+Set-Location appUrbe
 ```
 
-`setup:local` crea `.env` a partir de `.env.example` si hace falta y genera
-claves locales seguras cuando todavía tienen los valores de ejemplo. Conserva
-las claves personalizadas existentes. No muestra ni sobrescribe sus valores.
+1. **Copiar `.env.example` a `.env`** (ya trae valores válidos de ejemplo para entorno local; opcionalmente puede usarse `npm run setup:local` para regenerar claves aleatorias locales):
 
-La API y el frontend compilado quedan disponibles en:
+```powershell
+Copy-Item .env.example .env
+```
 
-- Aplicación y API: `http://localhost:3000`
-- RabbitMQ Management: `http://localhost:15672`
-- PostgreSQL: `127.0.0.1:55432`
-
-PostgreSQL aplica las migraciones al iniciar un volumen nuevo y la aplicación
-aplica las migraciones pendientes al arrancar. Redis y RabbitMQ se levantan
-con el mismo comando.
-
-Para ejecutar los contenedores en segundo plano:
+2. **Levantar los servicios con `docker compose up`** y esperar a que `/health/ready` responda `ok`:
 
 ```powershell
 docker compose --env-file .env up --build -d
+do { Start-Sleep -Seconds 2; try { $r = Invoke-RestMethod http://localhost:3000/health/ready } catch { $r = $null } } until ($r -and $r.status -eq 'ok')
 ```
 
-Para detener los contenedores conservando los datos:
-
-```powershell
-docker compose down
-```
-
-Para recrear el entorno y borrar sus datos locales:
-
-```powershell
-docker compose down -v
-docker compose --env-file .env up --build
-```
-
-No usar `docker compose down -v` si se necesitan conservar usuarios, viajes o
-resultados de pruebas locales.
-
-## Desarrollo local
-
-El frontend de desarrollo usa Vite en `http://localhost:5173` y reenvía `/api`
-a `http://localhost:3000`. Elegí una sola forma de ejecutar esa API:
-
-### API en Docker Compose (recomendado)
-
-Desde la raíz, preparar `.env` y levantar Compose:
-
-```powershell
-npm run setup:local
-docker compose --env-file .env up --build -d
-```
-
-En otra terminal, iniciar Vite:
+3. **Instalar dependencias y ejecutar el comando de preparación** (aplica migraciones y carga los usuarios de prueba):
 
 ```powershell
 npm ci
-npm run dev
-```
-
-Confirmá que `docker compose ps` muestre `app` como `healthy` y abrí
-`http://localhost:5173`. Si la API no está disponible, revisá
-`docker compose logs --tail 100 app`.
-
-### API Node.js en el host
-
-Si preferís ejecutar la API con `npm start`, levantá solo las dependencias en
-Docker y ejecutá la API y Vite en terminales separadas:
-
-```powershell
-npm run setup:local
-docker compose --env-file .env up -d postgres rabbitmq redis
-npm start
-```
-
-En una tercera terminal, ejecutá `npm run dev`. Las URLs locales de PostgreSQL,
-Redis y RabbitMQ están definidas en `.env`; no inicies también el servicio
-`app` de Compose porque ambos modos usan el puerto `3000`.
-
-Para compilar y ejecutar la versión de producción local:
-
-```powershell
-npm run build
-npm start
-```
-
-## Variables de entorno
-
-Copiar `.env.example` a `.env`. Las variables incluyen secretos de desarrollo,
-conexiones de PostgreSQL, RabbitMQ y Redis, puertos, límites de cancelación y
-configuración opcional de OpenTelemetry.
-
-`npm run setup:local` genera automáticamente `IDENTITY_BOOTSTRAP_TOKEN` en
-`.env`. Para usar el alta inicial del administrador, consultá ese valor local
-en `.env` y envialo en el encabezado `X-Bootstrap-Token`. Si lo cambiás después
-de iniciar la aplicación, reiniciá el servicio.
-
-```env
-IDENTITY_BOOTSTRAP_TOKEN=<valor-generado-localmente>
-```
-
-No subir `.env` ni secretos reales al repositorio.
-
-## Usuarios y roles de prueba
-
-Las cuentas de demostración se crean con `npm run setup`. El comando aplica las
-migraciones pendientes y recrea los usuarios ficticios siguientes sin borrar
-los viajes ni datos existentes:
-
-| Cuenta | Contraseña | Rol |
-|---|---|---|
-| `pasajero.demo@appurbe.test` | `Demo1234` | Pasajero |
-| `chofer.demo@appurbe.test` | `Demo1234` | Chofer habilitado y disponible |
-| `operador.demo@appurbe.test` | `Demo1234` | Operador |
-| `admin.demo@appurbe.test` | `Demo1234` | Administrador |
-
-| Rol | Permisos principales |
-|---|---|
-| Pasajero | Solicita, consulta y cancela sus viajes; consulta su historial |
-| Chofer | Configura su perfil y vehículo, informa disponibilidad y ubicación, acepta viajes |
-| Operador | Consulta viajes en curso y ejecuta operaciones de soporte según permisos |
-| Administrador | Configura parámetros y habilita perfiles de chofer |
-
-No hay que usar datos personales reales en la demostración. El correo puede ser
-una dirección ficticia con formato válido, por ejemplo
-`pasajero.demo@appurbe.test`.
-
-## Recorrido de demostración
-
-1. Levantar Docker Compose.
-2. Crear una cuenta de pasajero.
-3. Completar origen y destino eligiendo una sugerencia por dirección o nombre
-   de lugar, y solicitar una estimación; no hace falta ingresar coordenadas.
-4. Crear una cuenta de chofer y completar perfil y vehículo.
-5. Crear el administrador inicial si todavía no existe.
-6. El administrador consulta el ID del usuario chofer y habilita su perfil.
-7. El chofer activa su disponibilidad.
-8. El pasajero confirma el viaje; la oferta aparece automáticamente en el panel
-   de un chofer disponible y este puede aceptarla sin ingresar un ID.
-9. El mapa vectorial usa el estilo Positron de OpenFreeMap, con atribución
-   visible a OpenMapTiles y OpenStreetMap; OSRM estima el recorrido vial,
-   consultando el punto de recogida y el destino elegidos. El chofer inicia y
-   finaliza las etapas o comparte su ubicación GPS. El pasajero y el chofer ven
-   el punto de recogida y la ubicación del chofer; la ubicación actual del
-   pasajero no se transmite en vivo. Si el pasajero elige su ubicación para
-   subir, Nominatim la convierte una vez en una dirección legible para mostrar
-   el punto elegido al chofer. El buscador permite localizar y elegir comercios
-   o direcciones por nombre mediante Photon y datos de OpenStreetMap; expande
-   acrónimos como «UTN», permite elegir entre las sedes encontradas y buscar
-   categorías comunes como cafeterías, restaurantes y farmacias. La cobertura
-   depende de los datos disponibles en OpenStreetMap.
-10. Probar una cancelación desde el estado correspondiente para verificar la
-    penalidad configurada.
-
-## Preparación y tests
-
-Levantar primero PostgreSQL, RabbitMQ y Redis:
-
-```powershell
-docker compose up -d postgres rabbitmq redis
-```
-
-Preparar el esquema y las cuentas de demostración:
-
-```powershell
 npm run setup
 ```
 
-El setup requiere PostgreSQL disponible en el puerto publicado
-`55432`, como quedó configurado en `.env.example`.
-
-Validar el esquema de variables sin iniciar el servidor:
-
-```powershell
-npm run verify:config
-```
-
-Al arrancar con `npm start` o Docker Compose, el proceso rechaza configuración
-inválida antes de abrir puertos o conexiones. Las variables requeridas y sus
-rangos están centralizados en
-`servicios/configuracion/entorno.js`.
-
-Ejecutar la suite completa:
+4. **Ejecutar todos los tests con un comando único:**
 
 ```powershell
 npm test
 ```
 
-El comando levanta las dependencias, configura las URLs de prueba y ejecuta
-los tests unitarios, HTTP, integración, concurrencia, seguridad y persistencia.
-Requiere Docker Desktop y termina con una sola salida.
+5. **Ejecutar la colección de requests de la demo** (el servidor ya queda arriba con Docker Compose en `http://localhost:3000`; si se prefiere correrlo fuera del contenedor, detenerlo con `docker compose stop app` y usar `npm start`):
 
-Para probar la secuencia desde un clon remoto limpio:
-
-```powershell
-npm run verify:clone
-```
-
-El script clona el repositorio, crea `.env` desde `.env.example`, levanta
-Docker Compose desde cero, espera `/health/ready`, ejecuta `npm ci`, `setup`,
-`lint`, `build` y `test`, y finalmente detiene el entorno.
-
-Ejecutar el test de Playwright:
+* **Vía VS Code (REST Client):** abrir [`requests/demo.http`](requests/demo.http) y ejecutar las solicitudes en orden (la ubicación del chofer expira a los 15 s, por lo que conviene enviar la ubicación justo antes de solicitar el viaje).
+* **Vía consola (sin extensiones):**
 
 ```powershell
-npm run test:e2e
+npm run verify:demo
 ```
 
-## Mediciones de rendimiento
+* **Verificación integral automática en clon temporal:** `npm run verify:clone`
+* **Linter, validación de entorno y auditoría:** `npm run lint`, `npm run verify:config`, `npm audit` (ejecutado el `2026-12-01` con **0 vulnerabilidades**).
+* **Interfaz web opcional:** `http://localhost:3000` (desarrollo con `npm run dev` en `http://localhost:5173`).
 
-Crear la base PostgreSQL de prueba una vez:
+---
 
-```powershell
-docker compose exec -T postgres createdb -U appurbe appurbe_test
-$env:TEST_DATABASE_URL = "postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe_test"
-```
+## Roles y usuarios de prueba
 
-Comandos disponibles:
+Cuentas creadas automáticamente por `npm run setup`:
 
-```powershell
-npm run measure:assignment
-npm run measure:locations
-npm run measure:fleet
-```
+| Cuenta | Contraseña | Rol | Estado inicial | ID fijo |
+|---|---|---|---|---|
+| `pasajero.demo@appurbe.test` | `Demo1234` | `pasajero` | Activo | `11111111-1111-4111-8111-111111111111` |
+| `chofer.demo@appurbe.test` | `Demo1234` | `chofer` | Perfil, vehículo (`APP-500`), habilitado y disponible | `22222222-2222-4222-8222-222222222222` |
+| `operador.demo@appurbe.test` | `Demo1234` | `operador` | Soporte (`trips:support`) | `33333333-3333-4333-8333-333333333333` |
+| `admin.demo@appurbe.test` | `Demo1234` | `administrador` | Activo (`drivers:enable`, `config:manage`) | `44444444-4444-4444-8444-444444444444` |
 
-Los resultados y procedimientos están documentados en
-[`docs/mediciones.md`](docs/mediciones.md).
+| Rol | Permisos principales |
+|---|---|
+| `pasajero` | Cotiza, solicita, consulta, sigue por SSE y cancela sus propios viajes; consulta su historial |
+| `chofer` | Registra perfil y vehículo, informa disponibilidad y ubicación, responde ofertas, avanza estados y cancela viajes asignados |
+| `operador` | Consulta viajes en curso (`GET /api/v1/viajes/operador/en-curso`) y viajes por ID; cancela si tiene permiso `trips:cancel` (creado vía `POST /api/v1/identidad/usuarios`) |
+| `administrador` | Habilita choferes, consulta flota cercana (`GET /api/v1/flota/disponibles/cercanos`) y crea usuarios con cualquier rol |
 
-## Estado de verificaciones pendientes
+---
 
-El repositorio ya dispone de tests y mediciones, pero todavía requiere completar
-partes del proceso de entrega indicadas por el enunciado:
+## Índice de documentos (`docs/`)
 
-- README confirmado desde un clon limpio.
-- Completar el ataque cruzado y las respuestas documentadas en `docs/ataque.md`.
-- Tag `entrega-final`.
+* [Modelo de dominio (entidades, invariantes, estados y diagrama)](docs/modelo.md)
+* [Documentación de la API HTTP y códigos de respuesta](docs/api.md)
+* [Especificación OpenAPI](contratos/openapi/openapi.yaml)
+* [Informe de mediciones de rendimiento y carga](docs/mediciones.md)
+* [ADR 001 — Sistema de módulos (CommonJS)](docs/adr/001-SistemaModulos.md)
+* [ADR 002 — Persistencia y acceso a datos (PostgreSQL + SQL parametrizado)](docs/adr/002-Persistencia-Acceso-Datos.md)
+* [ADR 003 — Autenticación y autorización (JWT y acceso por recurso)](docs/adr/003-AutenticacionAutorizacion.md)
+* [ADR 004 — Condición de carrera en asignación y orden de bloqueos](docs/adr/004-Condicion-Carrera-Asignacion-Viaje.md)
+* [ADR 005 — Solución de tarea pesada (PostGIS con índice GiST)](docs/adr/005-Solucion-Tarea-Pesada.md)
+* [ADR 006 — Cancelaciones y penalidades](docs/adr/006-Cancelaciones-Penalidades.md)
+* [Trazabilidad funcional](docs/matriz-de-trazabilidad.md)
+* [Idempotencia y concurrencia](docs/idempotencia-y-concurrencia.md)
+* [Reglas de tarifas](docs/tarifas.md)
+* [Gestión de ofertas de asignación](docs/ofertas.md)
+* [Propiedad y privacidad de datos](docs/propiedad-de-datos.md)
+* [Observabilidad con OpenTelemetry y Grafana](docs/observabilidad-grafana-cloud.md)
+* [Entorno Docker](infraestructura/docker/readmeDocker.md)
 
-No cambiar el proyecto agregando funciones nuevas hasta probar que esta
-secuencia arranca en otra máquina.
+---
 
-## Índice de documentación
+## Verificación por requisito (comandos por bloque)
 
-- [ADR del sistema de módulos](docs/adr/001-SistemaModulos.md)
-- [ADR de persistencia y acceso a datos](docs/adr/002-Persistencia-Acceso-Datos.md)
-- [ADR de autenticación y autorización](docs/adr/003-AutenticacionAutorizacion.md)
-- [ADR de la condición de carrera](docs/adr/004-Condicion-Carrera-Asignacion-Viaje.md)
-- [ADR de la tarea pesada](docs/adr/005-Solucion-Tarea-Pesada.md)
-- [ADR de cancelaciones y penalidades](docs/adr/006-Cancelaciones-Penalidades.md)
-- [Modelo de dominio](docs/modelo.md)
-- [API HTTP](docs/api.md)
-- [Bitácora de ataque cruzado](docs/ataque.md)
-- [Trazabilidad funcional](docs/matriz-de-trazabilidad.md)
-- [Idempotencia y concurrencia](docs/idempotencia-y-concurrencia.md)
-- [Tarifas](docs/tarifas.md)
-- [Ofertas](docs/ofertas.md)
-- [Propiedad y privacidad de datos](docs/propiedad-de-datos.md)
-- [Mediciones](docs/mediciones.md)
-- [Entorno Docker](infraestructura/docker/readmeDocker.md)
-- [Frontend React](docs/frontend.md)
+Además de la suite unificada `npm test` y la demo, cada bloque del enunciado se puede comprobar de forma aislada así:
+
+| Bloque / Requisito | Cómo verificarlo |
+|---|---|
+| **Bloque 2 — Hexagonal** | `node --test servicios/viajes/tests/viaje.test.js servicios/viajes/tests/casos-uso.test.js servicios/tarifas/tests/tarifas.test.js servicios/asignacion/tests/ofertas.test.js` (corre sin DB ni HTTP; composición en [`composicion.js`](servicios/viajes/src/composicion.js)) |
+| **Bloque 3 — Entorno, `/health` vs `/ready`, `SIGTERM`** | `npm run verify:config`; parar Redis (`docker compose stop redis`) → `/health` da `200` y `/health/ready` da `503`; parar app (`docker compose stop app`) → ver `server.shutdown.started` en `docker compose logs app` |
+| **Bloque 4 — Logs JSON y `correlationId`** | Enviar `X-Correlation-Id` en cualquier petición con error (ej. viaje inexistente) y buscar ese UUID en `docker compose logs app` (`AsyncLocalStorage` en [`logger-json.js`](observabilidad/logger-json.js)) |
+| **Bloque 5 — Seguridad** | Cubierto en [`http.test.js`](servicios/viajes/tests/http.test.js) e [`identidad-flota.test.js`](servicios/identidad/tests/identidad-flota.test.js): `401`/`403` por rol y recurso, Ajv `additionalProperties: false` (`422`), `__proto__`/`constructor.prototype`, SQLi, Helmet/CORS, rate limit `429` y Argon2id con costo declarado (`65536/3/4`) |
+| **Bloque 6 y Variante E — Concurrencia e idempotencia** | Con Docker arriba: `$env:TEST_DATABASE_URL='postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe'; node --test tests/concurrencia/postgres-asignacion.test.js tests/concurrencia/postgres-cancelacion.test.js tests/concurrencia/postgres-cancelacion-http.test.js` (50 peticiones simultáneas + penalidad `DRIVER_ARRIVING` + límite/bloqueo) |
+| **Bloque 7 y 6.6 — 500 choferes y lag** | Crear `appurbe_test` (`docker compose exec -T postgres createdb -U appurbe appurbe_test`), setear `$env:TEST_DATABASE_URL='postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe_test'` y ejecutar `npm run measure:fleet` y `node tests/performance/benchmark-cancelaciones.js` |
+| **Tiempo real (SSE) y ofertas** | Conectar a `GET /api/v1/viajes/:tripId/seguimiento/eventos` (`snapshot` + `update` + reconexión) y consultar [`docs/ofertas.md`](docs/ofertas.md) (vencimiento 15–30 s en servidor y persistencia en `ofertas_asignacion`) |

@@ -77,7 +77,7 @@ test('usa Argon2id para nuevas contraseñas y migra hashes scrypt al iniciar ses
     role: 'pasajero'
   });
   const hashNuevo = repositorio.usuarios.get(registrada.user.email).passwordHash;
-  assert.match(hashNuevo, /^\$argon2id\$/);
+  assert.match(hashNuevo, /^\$argon2id\$v=19\$m=65536,t=3,p=4\$/);
   assert.equal(await verificarPassword('secreto123', hashNuevo), true);
 
   const salt = crypto.randomBytes(16).toString('hex');
@@ -116,6 +116,33 @@ test('el repositorio de identidad usa parámetros para correos con carga de inye
   assert.equal(await repositorio.buscarPorEmail(correoMalicioso), null);
   assert.match(consultaEjecutada[0], /WHERE email = \$1/);
   assert.deepEqual(consultaEjecutada[1], [correoMalicioso.trim().toLowerCase()]);
+});
+
+test('la búsqueda geográfica parametriza una carga de inyección SQL', async () => {
+  const latitudeMaliciosa = '0 OR 1=1 --';
+  let consultaEjecutada;
+  const repositorio = new RepositorioFlotaPostgres({
+    pool: {
+      query: async (...argumentos) => {
+        consultaEjecutada = argumentos;
+        return { rows: [] };
+      }
+    }
+  });
+
+  assert.deepEqual(await repositorio.buscarCercanos({
+    latitude: latitudeMaliciosa,
+    longitude: -58.3816,
+    radiusMeters: 500
+  }), []);
+  assert.match(consultaEjecutada[0], /ST_MakePoint\(\$1, \$2\)/);
+  assert.match(consultaEjecutada[0], /ST_DWithin\([\s\S]*\$3::double precision/);
+  assert.equal(consultaEjecutada[0].includes(latitudeMaliciosa), false);
+  assert.deepEqual(consultaEjecutada[1].slice(0, 3), [
+    -58.3816,
+    latitudeMaliciosa,
+    500
+  ]);
 });
 
 test('chofer necesita perfil, vehículo y habilitación antes de disponibilidad', async () => {
@@ -381,13 +408,19 @@ test('el servidor usa PostgreSQL para registrar y autenticar usuarios', {
   skip: !process.env.TEST_DATABASE_URL
 }, async () => {
   const { Pool } = require('pg');
+  const { crearComposicionServidor } = require('../../viajes/src/composicion');
   const { crearServidor } = require('../../viajes/src/servidor');
   const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
   let userId;
-  const app = crearServidor({
-    modulo: crearModuloViajes({ pool }),
+  const modulo = crearModuloViajes({ pool });
+  const composicion = crearComposicionServidor({
+    modulo,
     secret,
     verificadorPostgres: { verificar: async () => {} }
+  });
+  const app = crearServidor({
+    composicion,
+    secret
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -440,9 +473,11 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
   skip: !process.env.TEST_DATABASE_URL
 }, async () => {
   const { Pool } = require('pg');
+  const { crearModuloViajes, crearComposicionServidor } = require('../../viajes/src/composicion');
   const { crearServidor } = require('../../viajes/src/servidor');
   const esquema = `test_identidad_${crypto.randomUUID().replace(/-/g, '')}`;
   const poolAdministrativo = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  let modulo;
   let pool;
   let server;
   try {
@@ -454,11 +489,17 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
     await aplicarMigraciones(pool);
 
     const bootstrapToken = crypto.randomBytes(32).toString('hex');
+    modulo = crearModuloViajes({ pool });
+    const composicion = crearComposicionServidor({
+      modulo,
+      secret,
+      verificadorPostgres: { verificar: async () => {} }
+    });
     const app = crearServidor({
-      modulo: crearModuloViajes({ pool }),
+      composicion,
       secret,
       identityBootstrapToken: bootstrapToken,
-      verificadorPostgres: { verificar: async () => {} }
+      rateLimitPrefix: `test-identidad-flota:${crypto.randomUUID()}:`
     });
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -755,13 +796,20 @@ test('HTTP completa el alta segura de administrador y el ciclo de flota', {
     );
     assert.deepEqual(await candidatosSinChofer.json(), []);
   } finally {
-    if (server) {
-      await new Promise((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
-      });
+    try {
+      if (server) {
+        await new Promise((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        });
+      }
+      await poolAdministrativo.query(`DROP SCHEMA IF EXISTS ${esquema} CASCADE`);
+    } finally {
+      try {
+        if (modulo) await modulo.cerrar();
+        else if (pool) await pool.end();
+      } finally {
+        await poolAdministrativo.end();
+      }
     }
-    if (pool) await pool.end();
-    await poolAdministrativo.query(`DROP SCHEMA IF EXISTS ${esquema} CASCADE`);
-    await poolAdministrativo.end();
   }
 });

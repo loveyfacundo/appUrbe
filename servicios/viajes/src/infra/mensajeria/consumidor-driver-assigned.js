@@ -9,6 +9,7 @@ const {
   asegurarTopologiaBase,
   cerrarRecursosAmqp
 } = require('./rabbitmq-comun');
+const { logger } = require('../../../../../observabilidad/logger-json');
 
 const COLA_DRIVER_ASSIGNED = 'viajes.driver-assigned';
 const COLA_REINTENTOS = 'viajes.driver-assigned.retry';
@@ -50,9 +51,9 @@ async function reenviarMensajeFallido(canal, mensaje, error, maxIntentos) {
     try {
       canal.nack(mensaje, false, true);
     } catch (errorRechazo) {
-      console.error('El canal RabbitMQ se cerró antes de reenviar el mensaje', errorRechazo.name);
+      logger.error('rabbitmq.failed_message.requeue.failed', errorRechazo);
     }
-    console.error('No se pudo enrutar el mensaje fallido', errorPublicacion.name);
+    logger.error('rabbitmq.failed_message.route.failed', errorPublicacion);
   }
 }
 
@@ -141,7 +142,7 @@ class ConsumidorDriverAssigned {
     this.timerReconexion = setTimeout(() => {
       this.timerReconexion = null;
       this.iniciar().catch((error) => {
-        console.error('No se pudo reconectar el consumidor RabbitMQ', error.name);
+        logger.error('rabbitmq.consumer.reconnect.failed', error);
       });
     }, 5000);
     this.timerReconexion.unref?.();

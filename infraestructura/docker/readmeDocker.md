@@ -12,11 +12,10 @@
 PostgreSQL, RabbitMQ y Redis utilizan volúmenes Docker para conservar sus
 datos entre reinicios.
 
-Las migraciones SQL de viajes se montan en
-`/docker-entrypoint-initdb.d` y PostgreSQL las ejecuta automáticamente al crear
-un volumen nuevo. La aplicación también registra y aplica las migraciones
-pendientes al iniciar, por lo que un volumen existente recibe las migraciones
-nuevas sin borrar sus datos. Para volver a crear todo desde cero en desarrollo:
+La aplicación registra y aplica las migraciones SQL pendientes al iniciar,
+antes de quedar lista. PostgreSQL las ejecuta mediante este gestor de
+migraciones tanto en volúmenes nuevos como existentes, sin duplicarlas ni
+borrar los datos. Para volver a crear todo desde cero en desarrollo:
 
 ```powershell
 docker compose down -v

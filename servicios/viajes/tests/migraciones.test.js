@@ -84,6 +84,6 @@ test('aplica migraciones ordenadas y registra cada archivo', async () => {
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_procesados')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_outbox')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS bloqueos_cancelacion')));
-  assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE ofertas_asignacion')));
+  assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS ofertas_asignacion')));
   assert.ok(consultas.some(({ texto }) => texto.includes('pg_advisory_xact_lock')));
 });

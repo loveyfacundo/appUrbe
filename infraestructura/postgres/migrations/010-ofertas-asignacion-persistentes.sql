@@ -1,4 +1,4 @@
-CREATE TABLE ofertas_asignacion (
+CREATE TABLE IF NOT EXISTS ofertas_asignacion (
   viaje_id UUID PRIMARY KEY REFERENCES viajes(id) ON DELETE CASCADE,
   candidatos JSONB NOT NULL CHECK (jsonb_typeof(candidatos) = 'array'),
   indice INTEGER NOT NULL DEFAULT 0 CHECK (indice >= 0),
@@ -10,6 +10,6 @@ CREATE TABLE ofertas_asignacion (
   actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX ofertas_asignacion_vencimiento_idx
+CREATE INDEX IF NOT EXISTS ofertas_asignacion_vencimiento_idx
   ON ofertas_asignacion (vence_en)
   WHERE estado = 'ACTIVE';

@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 Write-Information 'Iniciando PostgreSQL, RabbitMQ y Redis...' -InformationAction Continue
 docker compose up -d postgres rabbitmq redis
@@ -56,6 +56,7 @@ if (-not $infraestructuraLista) {
 
 Write-Information 'Ejecutando suite completa (unitarias e integración)...' -InformationAction Continue
 node --test `
+  scripts/preparar-entorno-local.test.js `
   servicios/configuracion/tests/entorno.test.js `
   servicios/identidad/tests/identidad-flota.test.js `
   servicios/viajes/tests/viaje.test.js `

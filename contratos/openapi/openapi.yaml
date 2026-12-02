@@ -131,6 +131,28 @@ paths:
         '500': { $ref: '#/components/responses/ServerError' }
       x-authorization: El usuario autenticado solo puede solicitar viajes para sí mismo.
       x-idempotency: Obligatoria. La misma clave y el mismo usuario devuelve la primera respuesta durante 24 horas.
+      x-dispatch: Las solicitudes inmediatas buscan choferes dentro de 5 km; las programadas a futuro permanecen REQUESTED.
+  /api/v1/viajes/ofertas:
+    get:
+      tags: [Viajes]
+      summary: Consultar ofertas pendientes para el conductor autenticado
+      operationId: consultarOfertasConductor
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Ofertas activas destinadas al conductor, con ubicaciones del viaje y vencimiento.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/TripOffer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+      x-authorization: Solo un chofer o conductor autenticado puede consultar sus propias ofertas.
+      x-polling: El cliente del conductor consulta periódicamente mientras esté disponible.
   /api/v1/viajes/{tripId}:
     get:
       tags: [Viajes]
@@ -315,9 +337,46 @@ paths:
         '422': { $ref: '#/components/responses/ValidationError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
         '500': { $ref: '#/components/responses/ServerError' }
-      x-authorization: Solo un conductor autenticado puede aceptar un viaje sin conductor previamente asignado.
+      x-authorization: Solo el conductor con una oferta activa puede aceptar el despacho.
       x-concurrency: La asignación se realiza con una actualización condicional en PostgreSQL; solo una aceptación puede ganar.
       x-idempotency: Obligatoria. La misma clave y el mismo conductor devuelven la primera respuesta durante 24 horas.
+  /api/v1/viajes/{tripId}/ofertas/respuesta:
+    post:
+      tags: [Viajes]
+      summary: Aceptar o rechazar una oferta de viaje
+      operationId: responderOfertaViaje
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OfferResponseRequest' }
+            examples:
+              accept:
+                value: { accept: true }
+              reject:
+                value: { accept: false }
+      responses:
+        '200':
+          description: Asignación aceptada o despacho continuado con el siguiente candidato.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/Trip' }
+                  - { $ref: '#/components/schemas/OfferRejectionResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+      x-authorization: Solo el conductor que tiene la oferta activa puede responder.
+      x-idempotency: Obligatoria; un reintento con la misma clave devuelve la respuesta original.
   /api/v1/reservas:
     post:
       tags: [Reservas]
@@ -462,6 +521,28 @@ components:
             currency: { type: string, enum: [ARS] }
             reason: { type: string, minLength: 3, maxLength: 500 }
             occurredAt: { type: string, format: date-time }
+    TripOffer:
+      type: object
+      required: [tripId, expiresAt, ttlSeconds, distanceMeters, origin, destination]
+      properties:
+        tripId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        ttlSeconds: { type: integer, minimum: 1 }
+        distanceMeters: { type: number, minimum: 0 }
+        origin: { $ref: '#/components/schemas/Coordinates' }
+        destination: { $ref: '#/components/schemas/Coordinates' }
+    OfferResponseRequest:
+      type: object
+      required: [accept]
+      additionalProperties: false
+      properties:
+        accept: { type: boolean }
+    OfferRejectionResult:
+      type: object
+      required: [tripId, status]
+      properties:
+        tripId: { type: string, format: uuid }
+        status: { type: string, enum: [DISPATCHING, NO_DRIVERS_AVAILABLE] }
     DriverLocationInput:
       type: object
       required: [latitude, longitude]

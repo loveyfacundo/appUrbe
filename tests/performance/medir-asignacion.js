@@ -1,7 +1,10 @@
 const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { Pool } = require('pg');
-const { crearModuloViajes } = require('../../servicios/viajes/src/composicion');
+const {
+  crearModuloViajes,
+  crearComposicionServidor
+} = require('../../servicios/viajes/src/composicion');
 const { crearServidor } = require('../../servicios/viajes/src/servidor');
 const { BloqueadorMemoria } = require('../../servicios/viajes/src/infra/memoria/bloqueador-memoria');
 const { PublicadorEventosSimulado } = require('../../servicios/viajes/src/infra/mensajeria/publicador-eventos-simulado');
@@ -47,10 +50,14 @@ async function main() {
       cerrar: async () => {}
     }
   });
-  const app = crearServidor({
+  const composicion = crearComposicionServidor({
     modulo,
     secret,
     verificadorPostgres: { verificar: async () => pool.query('SELECT 1') }
+  });
+  const app = crearServidor({
+    composicion,
+    secret
   });
   let servidor;
 

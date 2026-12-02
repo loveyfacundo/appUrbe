@@ -22,6 +22,20 @@ const { CobroSimulado } = require('../../pagos/src/cobro-simulado');
 const { RepositorioPagosMemoria } = require('../../pagos/src/repositorio-pagos-memoria');
 const { RepositorioPagosPostgres } = require('../../pagos/src/repositorio-pagos-postgres');
 const { crearPoliticaCancelacionesDesdeEntorno } = require('./dominio/politica-cancelaciones');
+const { ConsultarSeguimientoViaje } = require('./dominio/casos-uso/consultar-seguimiento-viaje');
+const { crearVerificadorPostgres } = require('./infra/db/verificador-postgres');
+const { CotizarViaje } = require('../../tarifas/src/cotizar-viaje');
+const { ServicioIdentidad } = require('../../identidad/src/servicio-identidad');
+const { RepositorioIdentidadPostgres } = require('../../identidad/src/repositorio-identidad');
+const { ServicioFlota } = require('../../conductores/src/servicio-flota');
+const {
+  RepositorioFlotaMemoria,
+  RepositorioFlotaPostgres
+} = require('../../conductores/src/repositorio-flota');
+const { GestorOfertas } = require('../../asignacion/src/gestionar-ofertas');
+const { RepositorioOfertasMemoria } = require('../../asignacion/src/repositorio-ofertas-memoria');
+const { RepositorioOfertasPostgres } = require('../../asignacion/src/repositorio-ofertas-postgres');
+const { logger } = require('../../../observabilidad/logger-json');
 
 function crearPoolDb(url) {
   return url ? new Pool({ connectionString: url }) : null;
@@ -37,7 +51,7 @@ function crearClienteRedis(url) {
     }
   });
   cliente.on('error', (error) => {
-    console.error('Error de conexión Redis', error.message);
+    logger.error('redis.connection.failed', error);
   });
   return cliente;
 }
@@ -190,7 +204,7 @@ function crearModuloViajes(dependencias = {}) {
         try {
           await consumidor.iniciar();
         } catch (error) {
-          console.error('El consumidor RabbitMQ iniciará reintentos de conexión', error.name);
+          logger.warn('rabbitmq.consumer.retrying', { errorName: error.name });
         }
       }
       if (despachadorOutbox) await despachadorOutbox.iniciar();
@@ -225,4 +239,71 @@ function crearModuloViajes(dependencias = {}) {
   };
 }
 
-module.exports = { crearModuloViajes };
+function crearComposicionServidor({
+  modulo: moduloInyectado,
+  secret = process.env.JWT_SECRET,
+  repositorioFlota: repositorioFlotaInyectado,
+  repositorioIdentidad: repositorioIdentidadInyectado,
+  servicioFlota: servicioFlotaInyectado,
+  servicioIdentidad: servicioIdentidadInyectado,
+  cotizador: cotizadorInyectado,
+  consultarSeguimiento: consultarSeguimientoInyectado,
+  verificadorPostgres: verificadorPostgresInyectado,
+  gestorOfertas: gestorOfertasInyectado,
+  repositorioOfertas: repositorioOfertasInyectado,
+  radioDespachoMetros = 5000,
+  ...dependenciasModulo
+} = {}) {
+  const modulo = moduloInyectado || crearModuloViajes(dependenciasModulo);
+  const repositorioFlota = repositorioFlotaInyectado || (modulo.pool
+    ? new RepositorioFlotaPostgres({ pool: modulo.pool })
+    : new RepositorioFlotaMemoria());
+  const repositorioIdentidad = repositorioIdentidadInyectado || (modulo.pool
+    ? new RepositorioIdentidadPostgres({ pool: modulo.pool })
+    : undefined);
+  const servicioFlota = servicioFlotaInyectado ||
+    new ServicioFlota({ repositorio: repositorioFlota });
+  const repositorioOfertas = repositorioOfertasInyectado ||
+    (modulo.pool
+      ? new RepositorioOfertasPostgres({ pool: modulo.pool })
+      : new RepositorioOfertasMemoria());
+  modulo.repositorio?.configurarRepositorioOfertas?.(repositorioOfertas);
+  const gestorOfertas = gestorOfertasInyectado === null
+    ? null
+    : gestorOfertasInyectado || new GestorOfertas({
+      repositorioViajes: modulo.repositorio,
+      repositorioOfertas,
+      buscadorConductores: async ({ viaje }) => {
+        const candidatos = await repositorioFlota.buscarCercanos({
+          latitude: viaje.origen.latitud,
+          longitude: viaje.origen.longitud,
+          radiusMeters: radioDespachoMetros
+        });
+        return candidatos.map(({ driverId, distanceMeters }) => ({
+          id: driverId,
+          distanceMeters
+        }));
+      }
+    });
+
+  return {
+    modulo,
+    repositorioFlota,
+    repositorioOfertas,
+    servicioFlota,
+    servicioIdentidad: servicioIdentidadInyectado || new ServicioIdentidad({
+      secret,
+      repositorio: repositorioIdentidad
+    }),
+    cotizador: cotizadorInyectado || new CotizarViaje(),
+    consultarSeguimiento: consultarSeguimientoInyectado || new ConsultarSeguimientoViaje({
+      repositorioViajes: modulo.repositorio,
+      repositorioUbicaciones: repositorioFlota
+    }),
+    gestorOfertas,
+    verificadorPostgres: verificadorPostgresInyectado ||
+      crearVerificadorPostgres({ pool: modulo.pool || undefined })
+  };
+}
+
+module.exports = { crearModuloViajes, crearComposicionServidor };

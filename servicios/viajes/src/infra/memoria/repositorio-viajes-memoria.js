@@ -14,12 +14,20 @@ const {
 } = require('../../dominio/politica-cancelaciones');
 
 class RepositorioViajesMemoria extends RepositorioViajes {
-  constructor({ politicaCancelaciones = crearPoliticaCancelacionesDesdeEntorno() } = {}) {
+  constructor({
+    politicaCancelaciones = crearPoliticaCancelacionesDesdeEntorno(),
+    repositorioOfertas = null
+  } = {}) {
     super();
     this.viajes = new Map();
     this.politicaCancelaciones = politicaCancelaciones;
     this.cancelacionesPorUsuario = new Map();
     this.bloqueosCancelacion = new Map();
+    this.repositorioOfertas = repositorioOfertas;
+  }
+
+  configurarRepositorioOfertas(repositorioOfertas) {
+    this.repositorioOfertas = repositorioOfertas;
   }
 
   async guardar(viaje) {
@@ -34,10 +42,41 @@ class RepositorioViajesMemoria extends RepositorioViajes {
     return this.viajes.get(id) || null;
   }
 
-  async asignarConductor({ identificadorViaje, conductorId }) {
+  async iniciarDespacho(identificadorViaje) {
+    const viaje = this.viajes.get(identificadorViaje);
+    if (!viaje) throw new RecursoNoEncontrado();
+    if (viaje.estado === ESTADOS.SOLICITADO) {
+      viaje.despachar();
+      this.viajes.set(identificadorViaje, viaje);
+    }
+    return viaje;
+  }
+
+  async marcarSinConductor(identificadorViaje) {
+    const viaje = this.viajes.get(identificadorViaje);
+    if (!viaje) throw new RecursoNoEncontrado();
+    if ([ESTADOS.SOLICITADO, ESTADOS.DESPACHANDO].includes(viaje.estado)) {
+      if (viaje.estado === ESTADOS.SOLICITADO) viaje.despachar();
+      viaje.marcarSinConductor();
+      this.viajes.set(identificadorViaje, viaje);
+    }
+    return viaje;
+  }
+
+  async asignarConductor({
+    identificadorViaje,
+    conductorId,
+    requiereOferta = false
+  }) {
     this.verificarSinBloqueoCancelaciones(conductorId);
     const viaje = this.viajes.get(identificadorViaje);
     if (!viaje) throw new RecursoNoEncontrado();
+    if (requiereOferta) {
+      if (!this.repositorioOfertas) {
+        throw new ConflictoDeEstado('El conductor no tiene una oferta vigente para este viaje');
+      }
+      await this.repositorioOfertas.verificarActiva({ identificadorViaje, conductorId });
+    }
     const ocupado = [...this.viajes.values()].some((otro) =>
       otro.conductorId === conductorId &&
       ESTADOS_VIAJE_ACTIVO.includes(otro.estado)
@@ -45,8 +84,13 @@ class RepositorioViajesMemoria extends RepositorioViajes {
     if (ocupado) {
       throw new ConflictoDeEstado('El conductor ya tiene un viaje activo');
     }
+    const aceptarOferta = requiereOferta
+      ? this.repositorioOfertas.aceptar({ identificadorViaje, conductorId })
+      : null;
     viaje.asignar(conductorId);
-    return this.guardar(viaje);
+    this.viajes.set(identificadorViaje, viaje);
+    if (aceptarOferta) await aceptarOferta;
+    return viaje;
   }
 
   verificarSinBloqueoCancelaciones(usuarioId) {

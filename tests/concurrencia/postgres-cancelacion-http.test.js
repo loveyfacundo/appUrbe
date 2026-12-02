@@ -4,7 +4,10 @@ const crypto = require('node:crypto');
 const { crearPoolPrueba, crearViaje, limpiarViajes, aplicarMigraciones } = require('./postgres-helpers');
 const { PoliticaCancelaciones } = require('../../servicios/viajes/src/dominio/politica-cancelaciones');
 const { ESTADOS } = require('../../servicios/viajes/src/dominio/entidades/viaje');
-const { crearModuloViajes } = require('../../servicios/viajes/src/composicion');
+const {
+  crearModuloViajes,
+  crearComposicionServidor
+} = require('../../servicios/viajes/src/composicion');
 const { crearServidor } = require('../../servicios/viajes/src/servidor');
 const { crearToken } = require('../../servicios/identidad/src/servicio-identidad');
 
@@ -17,10 +20,14 @@ test('50 solicitudes HTTP concurrentes de cancelación y llegada conservan un es
     penalidadPasajeroAlLlegarArs: 3145
   });
   const modulo = crearModuloViajes({ pool, politicaCancelaciones });
-  const servidor = crearServidor({
+  const composicion = crearComposicionServidor({
     modulo,
     secret: secreto,
     verificadorPostgres: { verificar: async () => {} }
+  });
+  const servidor = crearServidor({
+    composicion,
+    secret: secreto
   });
   const identificadorViaje = crypto.randomUUID();
   const pasajeroId = crypto.randomUUID();

@@ -2,8 +2,46 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   aplicarMigraciones,
+  obtenerArchivosMigracion,
   DIRECTORIO_MIGRACIONES
 } = require('../src/infra/db/aplicar-migraciones');
+const { crearVerificadorPostgres } = require('../src/infra/db/verificador-postgres');
+
+test('el readiness verifica conectividad y todas las migraciones aplicadas', async () => {
+  const consultas = [];
+  const pool = {
+    async query(texto) {
+      consultas.push(texto);
+      if (texto === 'SELECT 1') return { rows: [] };
+      return {
+        rows: obtenerArchivosMigracion().map((archivo) => ({ archivo }))
+      };
+    }
+  };
+  const verificador = crearVerificadorPostgres({ pool });
+
+  await verificador.verificar();
+
+  assert.deepEqual(consultas, [
+    'SELECT 1',
+    'SELECT archivo FROM esquema_migraciones'
+  ]);
+});
+
+test('el readiness falla si hay migraciones sin aplicar', async () => {
+  const pool = {
+    async query(texto) {
+      if (texto === 'SELECT 1') return { rows: [] };
+      return { rows: [] };
+    }
+  };
+  const verificador = crearVerificadorPostgres({ pool });
+
+  await assert.rejects(
+    verificador.verificar(),
+    /Hay migraciones pendientes: 001-viajes-idempotencia\.sql/
+  );
+});
 
 test('aplica migraciones ordenadas y registra cada archivo', async () => {
   const consultas = [];
@@ -40,10 +78,12 @@ test('aplica migraciones ordenadas y registra cada archivo', async () => {
     '006-identidad-flota-ubicacion.sql',
     '007-viajes-tarifas-pagos.sql',
     '008-busqueda-geografica-privacidad.sql',
-    '009-cancelaciones-penalidades.sql'
+    '009-cancelaciones-penalidades.sql',
+    '010-ofertas-asignacion-persistentes.sql'
   ]);
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_procesados')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_outbox')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS bloqueos_cancelacion')));
+  assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE ofertas_asignacion')));
   assert.ok(consultas.some(({ texto }) => texto.includes('pg_advisory_xact_lock')));
 });

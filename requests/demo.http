@@ -26,19 +26,6 @@ X-Correlation-Id: {{$guid}}
   "password": "{{passengerPassword}}"
 }
 
-### Informar ubicación del chofer antes del despacho
-POST {{baseUrl}}/api/v1/flota/{{driverId}}/ubicacion
-Authorization: Bearer {{loginChofer.response.body.$.accessToken}}
-Content-Type: application/json
-X-Correlation-Id: {{$guid}}
-Idempotency-Key: {{$guid}}
-
-{
-  "latitude": -27.451,
-  "longitude": -58.986,
-  "accuracyMeters": 10
-}
-
 ### Cotizar el viaje
 POST {{baseUrl}}/api/v1/tarifas/estimacion
 Authorization: Bearer {{loginPasajero.response.body.$.accessToken}}
@@ -56,6 +43,19 @@ X-Correlation-Id: {{$guid}}
     "longitude": -58.968,
     "address": "Parque 2 de Febrero, Resistencia, Chaco"
   }
+}
+
+### Informar ubicación del chofer justo antes del despacho
+POST {{baseUrl}}/api/v1/flota/{{driverId}}/ubicacion
+Authorization: Bearer {{loginChofer.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+Idempotency-Key: {{$guid}}
+
+{
+  "latitude": -27.451,
+  "longitude": -58.986,
+  "accuracyMeters": 10
 }
 
 ### Solicitar el viaje

@@ -8,7 +8,9 @@ Implementa la variante de cancelaciones y penalidades configurables con bloqueo 
 
 **Comisión 2 (Siesta) — Grupo 5:** Lovey Facundo, Vernengo Hipólito  
 **Variante E:** Cancelaciones y penalidades (alcance completo, sin exenciones de 6.4 ni 6.5).  
-**Requisitos:** Git, Node.js 22 LTS, npm, Docker Desktop (Docker Compose) y PowerShell en Windows (o `pwsh`).
+**Requisitos:** Git, Node.js 22 LTS, npm, Docker Desktop instalado y abierto (Docker Compose) y PowerShell en Windows (o `pwsh`).
+
+**¿Usás Linux o macOS?** [Ir a la instalación de requisitos](#linux-y-macos-instalar-requisitos).
 
 ---
 
@@ -55,6 +57,8 @@ npm test
 ```powershell
 npm run verify:demo
 ```
+
+* **Paso a paso desde la terminal:** seguir la [guía con comandos copiables para Windows, macOS y Linux](docs/demo-paso-a-paso.md).
 
 * **Verificación integral automática en clon temporal:** `npm run verify:clone`
 * **Linter, validación de entorno y auditoría:** `npm run lint`, `npm run verify:config`, `npm audit` (ejecutado el `2026-12-01` con **0 vulnerabilidades**).
@@ -117,3 +121,113 @@ Además de la suite unificada `npm test` y la demo, cada bloque del enunciado se
 | **Bloque 6 y Variante E — Concurrencia e idempotencia** | Con Docker arriba: `$env:TEST_DATABASE_URL='postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe'; node --test tests/concurrencia/postgres-asignacion.test.js tests/concurrencia/postgres-cancelacion.test.js tests/concurrencia/postgres-cancelacion-http.test.js` (50 peticiones simultáneas + penalidad `DRIVER_ARRIVING` + límite/bloqueo) |
 | **Bloque 7 y 6.6 — 500 choferes y lag** | Crear `appurbe_test` (`docker compose exec -T postgres createdb -U appurbe appurbe_test`), setear `$env:TEST_DATABASE_URL='postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe_test'` y ejecutar `npm run measure:fleet` y `node tests/performance/benchmark-cancelaciones.js` |
 | **Tiempo real (SSE) y ofertas** | Conectar a `GET /api/v1/viajes/:tripId/seguimiento/eventos` (`snapshot` + `update` + reconexión) y consultar [`docs/ofertas.md`](docs/ofertas.md) (vencimiento 15–30 s en servidor y persistencia en `ofertas_asignacion`) |
+
+---
+
+## Linux y macOS: instalar requisitos
+
+Estos comandos instalan Git, Node.js 22 con npm y Docker Compose para ejecutar la aplicación y la demo. Los comandos de Linux están pensados para Ubuntu o Debian; para otras distribuciones, consulta las [instrucciones oficiales de Docker](https://docs.docker.com/engine/install/) y Node.js.
+
+### macOS
+
+Instala Homebrew si todavía no está instalado. El instalador puede pedir las herramientas de línea de comandos de Xcode y mostrar instrucciones adicionales para configurar `brew` en el `PATH`; sigue esas instrucciones antes de continuar.
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+brew install git node@22 jq
+echo "export PATH=\"$(brew --prefix node@22)/bin:\$PATH\"" >> ~/.zshrc
+source ~/.zshrc
+brew install --cask docker-desktop
+open -a Docker
+```
+
+Docker Desktop debe quedar iniciado antes de ejecutar `docker compose`. Verifica las instalaciones:
+
+```bash
+git --version
+node --version
+npm --version
+docker compose version
+```
+
+Para instalar PowerShell 7 (`pwsh`), que es opcional para iniciar la aplicación y probar la demo:
+
+```bash
+brew install powershell
+```
+
+### Linux (Ubuntu o Debian)
+
+Instala Git y Node.js 22 con npm:
+
+```bash
+sudo apt update
+sudo apt install -y ca-certificates curl git jq
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+Instala Docker Engine y el plugin de Docker Compose desde el repositorio oficial. El bloque detecta si el sistema es Ubuntu o Debian:
+
+```bash
+. /etc/os-release
+case "$ID" in
+  ubuntu|debian)
+    docker_distro="$ID"
+    sudo install -m 0755 -d /etc/apt/keyrings
+    sudo curl -fsSL "https://download.docker.com/linux/$docker_distro/gpg" -o /etc/apt/keyrings/docker.asc
+    sudo chmod a+r /etc/apt/keyrings/docker.asc
+    sudo tee /etc/apt/sources.list.d/docker.sources > /dev/null <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/$docker_distro
+Suites: ${UBUNTU_CODENAME:-$VERSION_CODENAME}
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+
+    sudo apt update
+    sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    sudo systemctl enable --now docker
+    ;;
+  *)
+    echo "Esta sección solo cubre Ubuntu y Debian; consulta la documentación oficial de Docker."
+    ;;
+esac
+```
+
+Para ejecutar Docker sin anteponer `sudo` a cada comando, agrega tu usuario al grupo `docker` y vuelve a iniciar sesión (o ejecuta `newgrp docker`):
+
+```bash
+sudo usermod -aG docker "$USER"
+newgrp docker
+```
+
+Ten en cuenta que pertenecer al grupo `docker` concede privilegios equivalentes a los de `root`. Verifica las instalaciones:
+
+```bash
+git --version
+node --version
+npm --version
+docker compose version
+docker run --rm hello-world
+```
+
+PowerShell 7 es opcional para iniciar la aplicación y probar la demo. Si también quieres ejecutar directamente scripts `.ps1`, instala `pwsh` desde el repositorio de Microsoft:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y wget
+. /etc/os-release
+wget -q "https://packages.microsoft.com/config/$ID/$VERSION_ID/packages-microsoft-prod.deb"
+sudo dpkg -i packages-microsoft-prod.deb
+rm packages-microsoft-prod.deb
+sudo apt-get update
+sudo apt-get install -y powershell
+```
+
+Consulta las [instrucciones oficiales de PowerShell para Linux](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) si tu versión de Ubuntu o Debian no está soportada por ese repositorio.
+
+> **Nota sobre macOS y Linux:** si no instalaste `pwsh`, en Bash/Zsh los pasos 1 y 2 del arranque equivalen a `cp .env.example .env` y `until curl -sf http://localhost:3000/health/ready >/dev/null; do sleep 2; done`. Además, los scripts `npm test`, `npm run test:integrations` y `npm run verify:clone` invocan el ejecutable `powershell` (nombre usado por Windows PowerShell), por lo que instalar `pwsh` no hace que esos comandos de npm funcionen en macOS/Linux. Para ejecutar la suite de integración manualmente con PowerShell 7, usa `pwsh -NoProfile -File scripts/test-integrations.ps1`. `npm run verify:demo`, en cambio, usa Node.js y sirve para probar la demo sin PowerShell.
+
+[Volver a «Arranque desde un clon limpio»](#arranque-desde-un-clon-limpio)

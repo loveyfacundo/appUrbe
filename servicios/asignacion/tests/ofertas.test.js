@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { GestorOfertas } = require('../src/gestionar-ofertas');
 const { RepositorioOfertasMemoria } = require('../src/repositorio-ofertas-memoria');
+const { RepositorioOfertasPostgres } = require('../src/repositorio-ofertas-postgres');
 const { RepositorioViajesMemoria } = require('../../viajes/src/infra/memoria/repositorio-viajes-memoria');
 const { Viaje } = require('../../viajes/src/dominio/entidades/viaje');
 const crypto = require('node:crypto');
@@ -14,6 +15,54 @@ function crearViaje() {
     destino: { latitud: -35, longitud: -59, direccion: 'Destino' }
   });
 }
+
+test('mantiene visibles las ofertas Postgres con el estado del viaje', async () => {
+  const identificadorViaje = crypto.randomUUID();
+  const conductorId = crypto.randomUUID();
+  let ofertaCancelada = false;
+  const pool = {
+    query: async (sql, parametros) => {
+      assert.match(sql, /v\.estado AS estado_viaje/);
+      assert.deepEqual(parametros, [conductorId]);
+      return {
+        rows: [{
+          viaje_id: identificadorViaje,
+          candidatos: [{ id: conductorId, distanceMeters: 120 }],
+          indice: 0,
+          restante_ms: 15000,
+          estado: 'ACTIVE',
+          origen: { latitud: -34, longitud: -58, direccion: 'Origen' },
+          destino: { latitud: -35, longitud: -59, direccion: 'Destino' },
+          estado_viaje: 'DISPATCHING'
+        }]
+      };
+    },
+    connect: async () => {
+      throw new Error('No se esperaba una conexión transaccional');
+    }
+  };
+  const repositorioOfertas = new RepositorioOfertasPostgres({ pool });
+  repositorioOfertas.procesarVencidas = async () => [];
+  repositorioOfertas.listarAgotadas = async () => [];
+  repositorioOfertas.listarActivas = async () => [];
+  repositorioOfertas.cancelar = async () => {
+    ofertaCancelada = true;
+  };
+  const gestor = new GestorOfertas({
+    repositorioViajes: {
+      buscarPorId: async () => {
+        throw new Error('El estado debe venir con la oferta Postgres');
+      }
+    },
+    repositorioOfertas
+  });
+
+  const ofertas = await gestor.listarParaConductor(conductorId);
+
+  assert.equal(ofertas.length, 1);
+  assert.equal(ofertas[0].tripId, identificadorViaje);
+  assert.equal(ofertaCancelada, false);
+});
 
 test('vence una oferta y pasa al siguiente candidato', async () => {
   const repositorio = new RepositorioViajesMemoria();

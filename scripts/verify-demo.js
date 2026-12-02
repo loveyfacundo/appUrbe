@@ -1,6 +1,8 @@
 const { randomUUID } = require('node:crypto');
 
-const baseUrl = 'http://localhost:3000';
+const baseUrl = process.env.APP_URL || 'http://localhost:3000';
+const passengerEmail = process.env.DEMO_PASSENGER_EMAIL || 'pasajero.demo@appurbe.test';
+const passengerPassword = process.env.DEMO_PASSENGER_PASSWORD || 'Demo1234';
 const origin = {
   latitude: -27.451,
   longitude: -58.986,
@@ -12,6 +14,8 @@ const destination = {
   address: 'Parque 2 de Febrero, Resistencia, Chaco'
 };
 const conductorId = '22222222-2222-4222-8222-222222222222';
+
+const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function request(path, { method = 'GET', token, body, idempotencyKey } = {}) {
   const headers = {
@@ -41,6 +45,16 @@ async function request(path, { method = 'GET', token, body, idempotencyKey } = {
   return responseBody;
 }
 
+async function esperarOferta(tripId, token) {
+  const limite = Date.now() + 10_000;
+  while (Date.now() < limite) {
+    const actual = await request('/api/v1/viajes/ofertas/actual', { token });
+    if (actual.offer && actual.trip?.id === tripId) return actual;
+    await esperar(250);
+  }
+  throw new Error(`El chofer no recibió una oferta para el viaje ${tripId}`);
+}
+
 async function main() {
   const driverSession = await request('/api/v1/identidad/login', {
     method: 'POST',
@@ -51,22 +65,11 @@ async function main() {
   });
   if (!driverSession.accessToken) throw new Error('El login del chofer no devolvió accessToken');
 
-  await request(`/api/v1/flota/${conductorId}/ubicacion`, {
-    method: 'POST',
-    token: driverSession.accessToken,
-    idempotencyKey: randomUUID(),
-    body: {
-      latitude: origin.latitude,
-      longitude: origin.longitude,
-      accuracyMeters: 10
-    }
-  });
-
   const session = await request('/api/v1/identidad/login', {
     method: 'POST',
     body: {
-      email: 'pasajero.demo@appurbe.test',
-      password: 'Demo1234'
+      email: passengerEmail,
+      password: passengerPassword
     }
   });
   if (!session.accessToken) throw new Error('El login no devolvió accessToken');
@@ -81,6 +84,22 @@ async function main() {
     throw new Error('La cotización no devolvió un monto positivo');
   }
 
+  await request(`/api/v1/conductores/${conductorId}/disponibilidad`, {
+    method: 'PATCH',
+    token: driverSession.accessToken,
+    body: { available: true }
+  });
+  await request(`/api/v1/flota/${conductorId}/ubicacion`, {
+    method: 'POST',
+    token: driverSession.accessToken,
+    idempotencyKey: randomUUID(),
+    body: {
+      latitude: origin.latitude,
+      longitude: origin.longitude,
+      accuracyMeters: 10
+    }
+  });
+
   const trip = await request('/api/v1/viajes', {
     method: 'POST',
     token: session.accessToken,
@@ -90,6 +109,17 @@ async function main() {
   if (!trip.id) throw new Error('La solicitud no devolvió el ID del viaje');
   if (trip.estimatedAmount !== quote.amount || trip.currency !== quote.currency) {
     throw new Error('El viaje no conservó la cotización calculada');
+  }
+
+  await esperarOferta(trip.id, driverSession.accessToken);
+  const assignedTrip = await request(`/api/v1/viajes/${trip.id}/oferta`, {
+    method: 'POST',
+    token: driverSession.accessToken,
+    idempotencyKey: randomUUID(),
+    body: { accept: true }
+  });
+  if (assignedTrip.trip?.status !== 'ASSIGNED') {
+    throw new Error('El chofer no pudo aceptar la oferta del viaje');
   }
 
   const fetchedTrip = await request(`/api/v1/viajes/${trip.id}`, {
@@ -109,7 +139,7 @@ async function main() {
     throw new Error('La cancelación no devolvió el viaje cancelado esperado');
   }
 
-  console.log('Demo HTTP verificada: login, cotización, solicitud, consulta y cancelación.');
+  console.log('Demo HTTP verificada: login, cotización, disponibilidad, despacho, aceptación, consulta y cancelación por pasajero.');
 }
 
 main().catch((error) => {

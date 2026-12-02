@@ -37,6 +37,19 @@ test('rechaza valores inválidos de configuración numérica', () => {
   );
 });
 
+test('valida la ventana de rate limit de login', () => {
+  const entorno = {
+    NODE_ENV: 'test',
+    JWT_SECRET: 'secreto-de-prueba-con-mas-de-32-caracteres',
+    LOGIN_RATE_LIMIT_WINDOW_MS: '120000'
+  };
+  assert.equal(validarEntorno(entorno).LOGIN_RATE_LIMIT_WINDOW_MS, '120000');
+  assert.throws(
+    () => validarEntorno({ ...entorno, LOGIN_RATE_LIMIT_WINDOW_MS: '2m' }),
+    (error) => error.code === 'INVALID_ENVIRONMENT'
+  );
+});
+
 test('requiere PostgreSQL, Redis y CORS concretos en producción', () => {
   assert.throws(
     () => validarEntorno({

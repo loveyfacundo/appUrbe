@@ -68,9 +68,9 @@ local; esta cifra es una hipótesis, no un objetivo de producción.
 temporal dentro de una base dedicada, aplica las migraciones y siembra viajes
 independientes. Cada lote ejecuta 50 carreras en paralelo (100 operaciones HTTP):
 una cancelación del pasajero y el inicio del viaje por el chofer. Cada viaje
-parte de `DRIVER_ARRIVING`, estado desde el que ambas operaciones son válidas
-según las reglas actuales del proyecto. No se mide la transición de llegada
-desde `ASSIGNED`, porque la política actual no permite cancelar desde ese estado.
+parte de `DRIVER_ARRIVING`, para medir la carrera entre la cancelación y el
+avance a `IN_PROGRESS`. El benchmark no mide la carrera durante la transición
+de `ASSIGNED` a `DRIVER_ARRIVING`.
 
 La variante **ingenua** es una línea base deliberadamente insegura y solo existe
 dentro de este benchmark: ambas operaciones leen el mismo estado y luego

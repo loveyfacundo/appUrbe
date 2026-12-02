@@ -110,13 +110,19 @@ test('la política de pasajero rechaza estados inválidos y calcula penalidad tr
     assert.equal(decision.penalidadArs, 0);
   }
 
+  const asignado = politica.resolver({
+    viaje: crearViaje(ESTADOS.ASIGNADO, otroUsuario),
+    actor
+  });
+  assert.equal(asignado.estadoFinal, ESTADOS.CANCELADO_PASAJERO);
+  assert.equal(asignado.penalidadArs, 0);
+
   const llegada = politica.resolver({
     viaje: crearViaje(ESTADOS.EN_ORIGEN, otroUsuario),
     actor
   });
   assert.equal(llegada.penalidadArs, 2300);
   for (const estado of [
-    ESTADOS.ASIGNADO,
     ESTADOS.EN_CURSO,
     ESTADOS.FINALIZADO,
     ESTADOS.SIN_CONDUCTOR,

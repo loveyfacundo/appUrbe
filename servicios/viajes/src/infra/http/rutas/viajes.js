@@ -29,8 +29,10 @@ function crearRutasViajes({
   router.get('/historial/conductor', controlador.historialConductor);
   router.get('/operador/en-curso', controlador.viajesEnCurso);
   router.get('/ofertas/actual', controlador.ofertaActualConductor);
+  router.get('/ofertas', controlador.listarOfertas);
   router.post('/', controlador.solicitar);
-  router.post('/:tripId/oferta', controlador.responderOferta);
+  router.post('/:tripId/oferta', controlador.responderOfertaActual);
+  router.post('/:tripId/ofertas/respuesta', controlador.responderOferta);
   router.get('/:tripId/ubicacion', controlador.ubicacionChofer);
   router.get('/:tripId/seguimiento/eventos', controlador.eventosSeguimiento);
   router.get('/:tripId/seguimiento', controlador.seguimientoConductor);

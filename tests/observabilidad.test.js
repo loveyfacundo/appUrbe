@@ -7,6 +7,51 @@ const {
   iniciarTelemetria,
   registrarMetricasRuntime
 } = require('../observabilidad/opentelemetry');
+const { ejecutarConContexto, logger } = require('../observabilidad/logger-json');
+
+test('el contexto asíncrono conserva correlationId en logs JSON', async () => {
+  const salidaOriginal = process.stdout.write;
+  const errorOriginal = process.stderr.write;
+  let salida = '';
+  let salidaErrores = '';
+  process.stdout.write = (contenido) => {
+    salida += contenido;
+    return true;
+  };
+  process.stderr.write = (contenido) => {
+    salidaErrores += contenido;
+    return true;
+  };
+
+  try {
+    await ejecutarConContexto({ correlationId: '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765' }, async () => {
+      await Promise.resolve();
+      logger.info('http.request.completed', { method: 'GET', statusCode: 200 });
+      const error = Object.assign(new Error('fallo controlado'), {
+        code: 'E_TEST',
+        query: 'SELECT secreto'
+      });
+      logger.error('http.request.failed', error, { statusCode: 500 });
+    });
+  } finally {
+    process.stdout.write = salidaOriginal;
+    process.stderr.write = errorOriginal;
+  }
+
+  const registro = JSON.parse(salida.trim());
+  assert.equal(registro.level, 'info');
+  assert.equal(registro.message, 'http.request.completed');
+  assert.equal(registro.method, 'GET');
+  assert.equal(registro.correlationId, '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765');
+  const registroError = JSON.parse(salidaErrores.trim());
+  assert.equal(registroError.level, 'error');
+  assert.equal(registroError.statusCode, 500);
+  assert.equal(registroError.correlationId, registro.correlationId);
+  assert.equal(registroError.error.message, 'fallo controlado');
+  assert.equal(registroError.error.code, 'E_TEST');
+  assert.equal(registroError.error.query, undefined);
+  assert.equal(registroError.error.stack, undefined);
+});
 
 test('mantiene OpenTelemetry desactivado si no se habilita', async () => {
   const cerrar = iniciarTelemetria({ OTEL_ENABLED: 'false' });

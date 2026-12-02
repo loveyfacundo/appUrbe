@@ -73,17 +73,6 @@ bloquea o protege la fila del viaje, vuelve a verificar el estado permitido,
 calcula la penalidad y registra el resultado. Redis protege el bloqueo a nivel
 del viaje y PostgreSQL conserva la integridad persistente.
 
-Las variables configurables son:
-
-- `PENALIDAD_CANCELACION_LLEGADA_ARS`
-- `LIMITE_CANCELACIONES`
-- `PERIODO_CANCELACIONES_DIAS`
-- `BLOQUEO_CANCELACIONES_HORAS`
-
-La penalidad solo corresponde al pasajero que cancela desde
-`DRIVER_ARRIVING`. Las cancelaciones de pasajero y chofer cuentan para el
-límite; las de operador no.
-
 ## Consecuencias
 
 La cancelación deja como resultado válido una de las transiciones competidoras:

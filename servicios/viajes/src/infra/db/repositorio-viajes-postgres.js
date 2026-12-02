@@ -259,9 +259,106 @@ class RepositorioViajesPostgres extends RepositorioViajes {
     return viaje;
   }
 
-  async asignarConductor({ identificadorViaje, conductorId, evento, idempotencia }) {
+  async iniciarDespacho(identificadorViaje) {
+    return ejecutarEnTransaccion(this.pool, async (cliente) => {
+      const actual = await cliente.query(
+        `SELECT ${SQL_CAMPOS_VIAJE} FROM viajes WHERE id = $1 FOR UPDATE`,
+        [identificadorViaje]
+      );
+      if (actual.rowCount === 0) throw new RecursoNoEncontrado();
+      const viajeActual = convertirFila(actual.rows[0]);
+      if (viajeActual.estado !== ESTADOS.SOLICITADO) return viajeActual;
+
+      const actualizado = await cliente.query(
+        `UPDATE viajes
+            SET estado = $2, actualizado_en = NOW()
+          WHERE id = $1 AND estado = $3
+        RETURNING ${SQL_CAMPOS_VIAJE}`,
+        [identificadorViaje, ESTADOS.DESPACHANDO, ESTADOS.SOLICITADO]
+      );
+      if (actualizado.rowCount === 0) {
+        const vigente = await cliente.query(
+          `SELECT ${SQL_CAMPOS_VIAJE} FROM viajes WHERE id = $1`,
+          [identificadorViaje]
+        );
+        if (vigente.rowCount === 0) throw new RecursoNoEncontrado();
+        return convertirFila(vigente.rows[0]);
+      }
+
+      const fila = actualizado.rows[0];
+      await registrarHistorial(cliente, {
+        viajeId: fila.id,
+        estado: fila.estado,
+        ocurridoEn: fila.actualizado_en
+      });
+      return convertirFila(fila);
+    });
+  }
+
+  async marcarSinConductor(identificadorViaje) {
+    return ejecutarEnTransaccion(this.pool, async (cliente) => {
+      const actual = await cliente.query(
+        `SELECT ${SQL_CAMPOS_VIAJE} FROM viajes WHERE id = $1 FOR UPDATE`,
+        [identificadorViaje]
+      );
+      if (actual.rowCount === 0) throw new RecursoNoEncontrado();
+      const viajeActual = convertirFila(actual.rows[0]);
+      if (![ESTADOS.SOLICITADO, ESTADOS.DESPACHANDO].includes(viajeActual.estado)) {
+        return viajeActual;
+      }
+
+      const actualizado = await cliente.query(
+        `UPDATE viajes
+            SET estado = $2, actualizado_en = NOW()
+          WHERE id = $1 AND estado = $3
+        RETURNING ${SQL_CAMPOS_VIAJE}`,
+        [identificadorViaje, ESTADOS.SIN_CONDUCTOR, viajeActual.estado]
+      );
+      if (actualizado.rowCount === 0) {
+        const vigente = await cliente.query(
+          `SELECT ${SQL_CAMPOS_VIAJE} FROM viajes WHERE id = $1`,
+          [identificadorViaje]
+        );
+        if (vigente.rowCount === 0) throw new RecursoNoEncontrado();
+        return convertirFila(vigente.rows[0]);
+      }
+
+      const fila = actualizado.rows[0];
+      await registrarHistorial(cliente, {
+        viajeId: fila.id,
+        estado: fila.estado,
+        ocurridoEn: fila.actualizado_en
+      });
+      return convertirFila(fila);
+    });
+  }
+
+  async asignarConductor({
+    identificadorViaje,
+    conductorId,
+    requiereOferta = false,
+    evento,
+    idempotencia
+  }) {
     return ejecutarEnTransaccion(this.pool, async (cliente) => {
       verificarBloqueoActivo(await bloquearFilaLimite(cliente, conductorId));
+      if (requiereOferta) {
+        const oferta = await cliente.query(
+          `SELECT candidatos, indice, estado,
+                  vence_en > clock_timestamp() AS vigente
+             FROM ofertas_asignacion
+            WHERE viaje_id = $1
+            FOR UPDATE`,
+          [identificadorViaje]
+        );
+        const vigente = oferta.rows[0];
+        if (!vigente ||
+            vigente.estado !== 'ACTIVE' ||
+            !vigente.vigente ||
+            vigente.candidatos[vigente.indice]?.id !== conductorId) {
+          throw new ConflictoDeEstado('El conductor no tiene una oferta vigente para este viaje');
+        }
+      }
       let resultado;
       try {
         resultado = await cliente.query(SQL_ASIGNAR_CONDUCTOR, [identificadorViaje, conductorId]);
@@ -281,6 +378,14 @@ class RepositorioViajesPostgres extends RepositorioViajes {
       }
 
       const fila = resultado.rows[0];
+      if (requiereOferta) {
+        await cliente.query(
+          `UPDATE ofertas_asignacion
+              SET estado = 'ACCEPTED', actualizado_en = clock_timestamp()
+            WHERE viaje_id = $1 AND estado = 'ACTIVE'`,
+          [identificadorViaje]
+        );
+      }
       await registrarHistorial(cliente, {
         viajeId: fila.id,
         estado: fila.estado,

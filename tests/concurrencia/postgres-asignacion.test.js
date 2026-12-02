@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { crearPoolPrueba, crearViaje, limpiarViajes, aplicarMigraciones } = require('./postgres-helpers');
 const { RepositorioViajesPostgres } = require('../../servicios/viajes/src/infra/db/repositorio-viajes-postgres');
+const { RepositorioOfertasPostgres } = require('../../servicios/asignacion/src/repositorio-ofertas-postgres');
+const { GestorOfertas } = require('../../servicios/asignacion/src/gestionar-ofertas');
 const { ConflictoDeEstado } = require('../../servicios/viajes/src/dominio/errores/errores');
 
 test('50 aceptaciones simultáneas producen exactamente un ganador', {
@@ -93,6 +95,43 @@ test('cancelación y aceptación concurrentes dejan un único resultado válido'
   }
 });
 
+test('el despacho no sobrescribe una cancelación concurrente', {
+  skip: !process.env.TEST_DATABASE_URL
+}, async () => {
+  const pool = crearPoolPrueba();
+  const repositorio = new RepositorioViajesPostgres({ pool });
+  const identificadorViaje = crypto.randomUUID();
+  const pasajeroId = crypto.randomUUID();
+  let viajeCreado = false;
+  try {
+    await aplicarMigraciones(pool);
+    await crearViaje(pool, identificadorViaje, pasajeroId);
+    viajeCreado = true;
+
+    await Promise.all([
+      repositorio.iniciarDespacho(identificadorViaje),
+      repositorio.cancelarViaje({
+        identificadorViaje,
+        actor: { identificador: pasajeroId, roles: ['pasajero'] },
+        motivo: 'Cancelación durante la búsqueda de conductores'
+      })
+    ]);
+
+    const final = (await pool.query(
+      'SELECT estado, conductor_id FROM viajes WHERE id = $1',
+      [identificadorViaje]
+    )).rows[0];
+    assert.equal(final.estado, 'CANCELLED_BY_PASSENGER');
+    assert.equal(final.conductor_id, null);
+  } finally {
+    try {
+      if (viajeCreado) await limpiarViajes(pool, [identificadorViaje], [pasajeroId]);
+    } finally {
+      await pool.end();
+    }
+  }
+});
+
 test('un conductor con un viaje activo no puede aceptar otro', {
   skip: !process.env.TEST_DATABASE_URL
 }, async () => {
@@ -122,6 +161,75 @@ test('un conductor con un viaje activo no puede aceptar otro', {
   } finally {
     try {
       if (viajesCreados) await limpiarViajes(pool, [viajeActivo, segundoViaje], [conductorId]);
+    } finally {
+      await pool.end();
+    }
+  }
+});
+
+test('las ofertas persisten, se recuperan y se aceptan junto con la asignación', {
+  skip: !process.env.TEST_DATABASE_URL
+}, async () => {
+  const pool = crearPoolPrueba();
+  const repositorioViajes = new RepositorioViajesPostgres({ pool });
+  const repositorioOfertas = new RepositorioOfertasPostgres({ pool });
+  const identificadorViaje = crypto.randomUUID();
+  const conductorId = crypto.randomUUID();
+  const candidatos = [
+    { id: conductorId, distanceMeters: 120 },
+    { id: crypto.randomUUID(), distanceMeters: 250 }
+  ];
+  let viajeCreado = false;
+  let gestor;
+  try {
+    await aplicarMigraciones(pool);
+    await crearViaje(pool, identificadorViaje);
+    viajeCreado = true;
+    await repositorioViajes.iniciarDespacho(identificadorViaje);
+    await repositorioOfertas.crear({
+      identificadorViaje,
+      candidatos,
+      ttlMs: 30000
+    });
+
+    const repositorioTrasReinicio = new RepositorioOfertasPostgres({ pool });
+    const recuperada = await repositorioTrasReinicio.obtener(identificadorViaje);
+    assert.equal(recuperada.estado, 'ACTIVE');
+    assert.deepEqual(recuperada.candidatos, candidatos);
+    assert.equal(recuperada.indice, 0);
+
+    const temporizadores = [];
+    gestor = new GestorOfertas({
+      repositorioViajes,
+      repositorioOfertas: repositorioTrasReinicio,
+      temporizador: (callback, delay) => {
+        const temporizador = { callback, delay };
+        temporizadores.push(temporizador);
+        return temporizador;
+      },
+      cancelarTemporizador: () => {}
+    });
+    await gestor.iniciarProcesador();
+    assert.equal(temporizadores.length, 1);
+    assert.ok(temporizadores[0].delay > 0 && temporizadores[0].delay <= 30000);
+
+    await repositorioViajes.asignarConductor({
+      identificadorViaje,
+      conductorId,
+      requiereOferta: true
+    });
+    assert.equal(
+      (await repositorioTrasReinicio.obtener(identificadorViaje)).estado,
+      'ACCEPTED'
+    );
+    assert.equal(
+      (await repositorioViajes.buscarPorId(identificadorViaje)).conductorId,
+      conductorId
+    );
+  } finally {
+    gestor?.cerrar();
+    try {
+      if (viajeCreado) await limpiarViajes(pool, [identificadorViaje], [conductorId]);
     } finally {
       await pool.end();
     }

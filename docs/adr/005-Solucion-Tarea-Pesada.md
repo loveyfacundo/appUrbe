@@ -40,11 +40,10 @@ Mantener la posición actual de cada chofer en una columna de tipo geográfico (
 
 ## Decisión
 
-Elegimos la **Opción 4: Delegación fuera del Event Loop mediante PostGIS con índice GiST**, combinada con una política de actualización de ubicaciones indexadas (`repositorio-flota.js`). 
-
-Para cumplir con las exigencias del enunciado y poder contrastar el comportamiento del Event Loop, se mantuvieron implementadas y medibles ambas alternativas en el benchmark del proyecto (`tests/performance/benchmark-flota.js`):
-1. **Versión Ingenua (`naive`):** Implementada en `tests/performance/repositorio-flota-ingenuo.js`. Trae todas las ubicaciones y calcula las distancias en el hilo de JavaScript.
-2. **Versión Optimizada (`postgis`):** Implementada en `servicios/conductores/src/repositorio-flota.js`. Utiliza `ST_DWithin` sobre índice GiST en PostgreSQL.
+- Elegimos la **Opción 4: PostGIS con índice GiST**, para filtrar ubicaciones fuera del Event Loop de Node.js.
+- El despacho busca candidatos dentro de 5 km con `ST_DWithin` y los ordena por distancia.
+- El benchmark (`tests/performance/benchmark-flota.js`) compara `naive` —cálculo en JavaScript— con `postgis` —búsqueda indexada en PostgreSQL—.
+- En producción se usa `postgis`; `naive` queda únicamente como referencia de medición.
 
 ## Consecuencias
 

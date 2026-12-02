@@ -56,13 +56,20 @@ $trip = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/v1/viajes" -ContentTyp
 $trip
 ```
 
-### 6. Consultar el viaje
+### 6. Aceptar el viaje como chofer
+
+```powershell
+$acceptance = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/v1/viajes/$($trip.id)/oferta" -ContentType 'application/json' -Headers @{ Authorization = "Bearer $driverToken"; 'X-Correlation-Id' = [guid]::NewGuid().ToString(); 'Idempotency-Key' = [guid]::NewGuid().ToString() } -Body (@{ accept = $true } | ConvertTo-Json)
+$acceptance
+```
+
+### 7. Consultar el viaje
 
 ```powershell
 Invoke-RestMethod -Method Get -Uri "$baseUrl/api/v1/viajes/$($trip.id)" -Headers @{ Authorization = "Bearer $passengerToken"; 'X-Correlation-Id' = [guid]::NewGuid().ToString() }
 ```
 
-### 7. Cancelar el viaje
+### 8. Cancelar el viaje
 
 ```powershell
 $cancelBody = @{ reason = 'Prueba de la colección de API' }
@@ -121,13 +128,20 @@ TRIP_ID=$(printf '%s' "$TRIP" | jq -r '.id')
 printf '%s\n' "$TRIP" | jq .
 ```
 
-### 6. Consultar el viaje
+### 6. Aceptar el viaje como chofer
+
+```bash
+ACCEPTANCE=$(curl -fsS -X POST "$BASE_URL/api/v1/viajes/$TRIP_ID/oferta" -H 'Content-Type: application/json' -H "Authorization: Bearer $DRIVER_TOKEN" -H "X-Correlation-Id: $(new_uuid)" -H "Idempotency-Key: $(new_uuid)" -d '{"accept":true}')
+printf '%s\n' "$ACCEPTANCE" | jq .
+```
+
+### 7. Consultar el viaje
 
 ```bash
 curl -fsS "$BASE_URL/api/v1/viajes/$TRIP_ID" -H "Authorization: Bearer $PASSENGER_TOKEN" -H "X-Correlation-Id: $(new_uuid)" | jq .
 ```
 
-### 7. Cancelar el viaje
+### 8. Cancelar el viaje
 
 ```bash
 curl -fsS -X POST "$BASE_URL/api/v1/viajes/$TRIP_ID/cancelacion" -H 'Content-Type: application/json' -H "Authorization: Bearer $PASSENGER_TOKEN" -H "X-Correlation-Id: $(new_uuid)" -H "Idempotency-Key: $(new_uuid)" -d '{"reason":"Prueba de la colección de API"}' | jq .

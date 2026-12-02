@@ -416,7 +416,7 @@ test('HTTP no ofrece anticipadamente un viaje programado para el futuro', async 
   assert.equal(busquedaRealizada, false);
 });
 
-test('HTTP despacha ofertas al chofer disponible y permite seguimiento del chofer asignado', async (t) => {
+test('HTTP permite despachar, seguir y cancelar como pasajero un viaje asignado', async (t) => {
   const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
@@ -499,6 +499,19 @@ test('HTTP despacha ofertas al chofer disponible y permite seguimiento del chofe
   const instantanea = await lector.siguiente();
   assert.equal(instantanea.data.location.latitude, -34.602);
   await lector.lector.cancel();
+
+  const cancelarComoPasajero = await fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.id}/cancelacion`,
+    {
+      method: 'POST',
+      headers: { ...headers(), 'idempotency-key': crypto.randomUUID() },
+      body: JSON.stringify({ reason: 'Cambio de planes' })
+    }
+  );
+  assert.equal(cancelarComoPasajero.status, 200);
+  const cancelado = await cancelarComoPasajero.json();
+  assert.equal(cancelado.status, 'CANCELLED_BY_PASSENGER');
+  assert.equal(cancelado.cancellation.penaltyAmount, 0);
 });
 
 test('HTTP valida entrada y devuelve errores con correlationId', async (t) => {
@@ -1181,6 +1194,32 @@ test('HTTP limita intentos de login y operaciones costosas con 429 y headers', a
   });
   assert.equal((await cotizar()).status, 200);
   assert.equal((await cotizar()).status, 429);
+});
+
+test('HTTP toma la ventana de login de LOGIN_RATE_LIMIT_WINDOW_MS', async (t) => {
+  const ventanaAnterior = process.env.LOGIN_RATE_LIMIT_WINDOW_MS;
+  process.env.LOGIN_RATE_LIMIT_WINDOW_MS = '120000';
+  t.after(() => {
+    if (ventanaAnterior === undefined) {
+      delete process.env.LOGIN_RATE_LIMIT_WINDOW_MS;
+    } else {
+      process.env.LOGIN_RATE_LIMIT_WINDOW_MS = ventanaAnterior;
+    }
+  });
+  const baseUrl = await iniciarApp(t);
+  const respuesta = await fetch(`${baseUrl}/api/v1/identidad/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId
+    },
+    body: JSON.stringify({ email: 'usuario@appurbe.test', password: 'secreto123' })
+  });
+
+  assert.equal(respuesta.status, 401);
+  assert.equal(respuesta.headers.get('ratelimit-limit'), '5');
+  const segundosRestantes = Number(respuesta.headers.get('ratelimit-reset'));
+  assert.ok(segundosRestantes > 0 && segundosRestantes <= 120);
 });
 
 test('HTTP permite 120 operaciones de viajes por minuto a cada usuario', async (t) => {

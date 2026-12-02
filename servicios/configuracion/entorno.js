@@ -31,6 +31,7 @@ const esquema = {
     LIMITE_CANCELACIONES: enteroPositivo,
     PERIODO_CANCELACIONES_DIAS: enteroPositivo,
     BLOQUEO_CANCELACIONES_HORAS: enteroPositivo,
+    LOGIN_RATE_LIMIT_WINDOW_MS: enteroPositivo,
     OFFER_TTL_SECONDS: { type: 'string', pattern: '^(1[5-9]|2[0-9]|30)$' },
     OTEL_ENABLED: { enum: ['true', 'false'] }
   },

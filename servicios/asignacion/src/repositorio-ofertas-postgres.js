@@ -59,7 +59,7 @@ class RepositorioOfertasPostgres {
       `SELECT o.viaje_id, o.candidatos, o.indice, o.vence_en, o.estado,
               GREATEST(0, CEIL(EXTRACT(EPOCH FROM
                 (o.vence_en - clock_timestamp())) * 1000))::bigint AS restante_ms,
-              v.origen, v.destino
+              v.origen, v.destino, v.estado AS estado_viaje
          FROM ofertas_asignacion o
          JOIN viajes v ON v.id = o.viaje_id
         WHERE o.estado = 'ACTIVE'
@@ -73,7 +73,8 @@ class RepositorioOfertasPostgres {
       ...this._convertir(fila),
       viaje: {
         origen: fila.origen,
-        destino: fila.destino
+        destino: fila.destino,
+        estado: fila.estado_viaje
       }
     }));
   }

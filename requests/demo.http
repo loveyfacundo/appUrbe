@@ -45,6 +45,16 @@ X-Correlation-Id: {{$guid}}
   }
 }
 
+### Asegurar la disponibilidad del chofer
+PATCH {{baseUrl}}/api/v1/conductores/{{driverId}}/disponibilidad
+Authorization: Bearer {{loginChofer.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+
+{
+  "available": true
+}
+
 ### Informar ubicación del chofer justo antes del despacho
 POST {{baseUrl}}/api/v1/flota/{{driverId}}/ubicacion
 Authorization: Bearer {{loginChofer.response.body.$.accessToken}}
@@ -78,6 +88,17 @@ Idempotency-Key: {{$guid}}
     "address": "Parque 2 de Febrero, Resistencia, Chaco"
   },
   "scheduledAt": null
+}
+
+### Aceptar el viaje como chofer
+POST {{baseUrl}}/api/v1/viajes/{{crearViaje.response.body.$.id}}/oferta
+Authorization: Bearer {{loginChofer.response.body.$.accessToken}}
+Content-Type: application/json
+X-Correlation-Id: {{$guid}}
+Idempotency-Key: {{$guid}}
+
+{
+  "accept": true
 }
 
 ### Consultar el viaje creado

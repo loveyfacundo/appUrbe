@@ -11,6 +11,7 @@ const { esChofer } = require('./actores');
 const ESTADOS_PASAJERO = [
   ESTADOS.SOLICITADO,
   ESTADOS.DESPACHANDO,
+  ESTADOS.ASIGNADO,
   ESTADOS.EN_ORIGEN
 ];
 const ESTADOS_CHOFER = [

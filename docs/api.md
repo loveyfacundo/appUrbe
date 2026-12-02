@@ -121,6 +121,8 @@ Ejemplo de cancelación:
 }
 ```
 
+En estado `ASSIGNED`, tanto el pasajero propietario como el chofer asignado pueden cancelar el viaje. La cancelación es terminal; un reintento con la misma clave de idempotencia devuelve la respuesta original.
+
 Ejemplo de actualización de estado:
 
 ```json

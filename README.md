@@ -36,6 +36,8 @@ docker compose --env-file .env up --build -d
 do { Start-Sleep -Seconds 2; try { $r = Invoke-RestMethod http://localhost:3000/health/ready } catch { $r = $null } } until ($r -and $r.status -eq 'ok')
 ```
 
+En la configuración demo (`.env.example`), el login permite 5 solicitudes por ventana de 2 minutos (`LOGIN_RATE_LIMIT_WINDOW_MS=120000`). El valor se puede cambiar en `.env`; si se omite, el servidor usa 15 minutos.
+
 3. **Instalar dependencias y ejecutar el comando de preparación** (aplica migraciones y carga los usuarios de prueba):
 
 ```powershell
@@ -117,7 +119,7 @@ Además de la suite unificada `npm test` y la demo, cada bloque del enunciado se
 | **Bloque 2 — Hexagonal** | `node --test servicios/viajes/tests/viaje.test.js servicios/viajes/tests/casos-uso.test.js servicios/tarifas/tests/tarifas.test.js servicios/asignacion/tests/ofertas.test.js` (corre sin DB ni HTTP; composición en [`composicion.js`](servicios/viajes/src/composicion.js)) |
 | **Bloque 3 — Entorno, `/health` vs `/ready`, `SIGTERM`** | `npm run verify:config`; parar Redis (`docker compose stop redis`) → `/health` da `200` y `/health/ready` da `503`; parar app (`docker compose stop app`) → ver `server.shutdown.started` en `docker compose logs app` |
 | **Bloque 4 — Logs JSON y `correlationId`** | Enviar `X-Correlation-Id` en cualquier petición con error (ej. viaje inexistente) y buscar ese UUID en `docker compose logs app` (`AsyncLocalStorage` en [`logger-json.js`](observabilidad/logger-json.js)) |
-| **Bloque 5 — Seguridad** | Cubierto en [`http.test.js`](servicios/viajes/tests/http.test.js) e [`identidad-flota.test.js`](servicios/identidad/tests/identidad-flota.test.js): `401`/`403` por rol y recurso, Ajv `additionalProperties: false` (`422`), `__proto__`/`constructor.prototype`, SQLi, Helmet/CORS, rate limit `429` y Argon2id con costo declarado (`65536/3/4`) |
+| **Bloque 5 — Seguridad** | Cubierto en [`http.test.js`](servicios/viajes/tests/http.test.js) e [`identidad-flota.test.js`](servicios/identidad/tests/identidad-flota.test.js): `401`/`403` por rol y recurso, Ajv `additionalProperties: false` (`422`), `__proto__`/`constructor.prototype`, SQLi, Helmet/CORS, rate limit de login `5/2 min` en Docker Compose y `429`, y Argon2id con costo declarado (`65536/3/4`) |
 | **Bloque 6 y Variante E — Concurrencia e idempotencia** | Con Docker arriba: `$env:TEST_DATABASE_URL='postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe'; node --test tests/concurrencia/postgres-asignacion.test.js tests/concurrencia/postgres-cancelacion.test.js tests/concurrencia/postgres-cancelacion-http.test.js` (50 peticiones simultáneas + penalidad `DRIVER_ARRIVING` + límite/bloqueo) |
 | **Bloque 7 y 6.6 — 500 choferes y lag** | Crear `appurbe_test` (`docker compose exec -T postgres createdb -U appurbe appurbe_test`), setear `$env:TEST_DATABASE_URL='postgresql://appurbe:AppUrbe2026@127.0.0.1:55432/appurbe_test'` y ejecutar `npm run measure:fleet` y `node tests/performance/benchmark-cancelaciones.js` |
 | **Tiempo real (SSE) y ofertas** | Conectar a `GET /api/v1/viajes/:tripId/seguimiento/eventos` (`snapshot` + `update` + reconexión) y consultar [`docs/ofertas.md`](docs/ofertas.md) (vencimiento 15–30 s en servidor y persistencia en `ofertas_asignacion`) |

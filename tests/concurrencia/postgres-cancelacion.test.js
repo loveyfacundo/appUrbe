@@ -155,9 +155,14 @@ test('cancelación y llegada concurrentes calculan penalidad según el orden que
     } else {
       assert.equal(final.estado, 'CANCELLED_BY_PASSENGER');
       assert.equal(historial.motivo, 'Cancelación contra llegada');
-      assert.equal(llegada.status, 'fulfilled');
-      assert.equal(historial.estado_previo, 'DRIVER_ARRIVING');
-      assert.equal(historial.penalidad_ars, 3145);
+      if (historial.estado_previo === 'ASSIGNED') {
+        assert.equal(llegada.status, 'rejected');
+        assert.equal(historial.penalidad_ars, 0);
+      } else {
+        assert.equal(llegada.status, 'fulfilled');
+        assert.equal(historial.estado_previo, 'DRIVER_ARRIVING');
+        assert.equal(historial.penalidad_ars, 3145);
+      }
     }
   } finally {
     try {

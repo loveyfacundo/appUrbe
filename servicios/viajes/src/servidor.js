@@ -45,7 +45,8 @@ function crearServidor({
   }
   const app = express();
   const limitarLogin = crearLimitador({
-    windowMs: rateLimits.login?.windowMs ?? 15 * 60 * 1000,
+    windowMs: rateLimits.login?.windowMs ??
+      Number(process.env.LOGIN_RATE_LIMIT_WINDOW_MS ?? 15 * 60 * 1000),
     limit: rateLimits.login?.limit ?? 5,
     message: 'Demasiados intentos de inicio de sesión. Intente nuevamente más tarde.',
     redisClient: clienteRedisRateLimit,

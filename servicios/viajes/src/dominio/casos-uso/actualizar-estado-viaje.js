@@ -15,6 +15,7 @@ const { calcularTarifa } = require('../../../../tarifas/src/calcular-tarifa');
 const { CotizarViaje } = require('../../../../tarifas/src/cotizar-viaje');
 
 const ESTADOS_OPERATIVOS = new Set([
+  ESTADOS.EN_CAMINO,
   ESTADOS.EN_ORIGEN,
   ESTADOS.EN_CURSO,
   ESTADOS.FINALIZADO

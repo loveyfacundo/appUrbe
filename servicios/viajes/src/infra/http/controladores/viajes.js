@@ -3,7 +3,7 @@ const {
   ESTADOS,
   ESTADOS_VIAJE_ACTIVO
 } = require('../../../dominio/entidades/viaje');
-const { esChofer } = require('../../../dominio/actores');
+const { esChofer, esPasajero } = require('../../../dominio/actores');
 const {
   DependenciaNoDisponible,
   OperacionNoPermitida
@@ -140,6 +140,7 @@ function crearControladorViajes(casosUso, {
   repositorioViajes,
   repositorioIdentidad,
   cobroSimulado,
+  politicaCancelaciones,
   cotizador
 } = {}) {
   const dependenciasContrato = {
@@ -178,6 +179,45 @@ function crearControladorViajes(casosUso, {
     });
   }
   return {
+    politicaCancelaciones: async (req, res) => {
+      if (!politicaCancelaciones) {
+        throw new DependenciaNoDisponible('La política de cancelaciones no está disponible');
+      }
+      return res.status(200).json({
+        passengerPenaltyAtDriverArrived: politicaCancelaciones.penalidadPasajeroAlLlegarArs,
+        maxCancellations: politicaCancelaciones.limiteCancelaciones,
+        periodDays: politicaCancelaciones.periodoCancelacionesMs / (24 * 60 * 60 * 1000),
+        blockHours: politicaCancelaciones.bloqueoCancelacionesMs / (60 * 60 * 1000)
+      });
+    },
+
+    penalidadesPasajero: async (req, res) => {
+      if (!esPasajero(req.actor)) {
+        throw new OperacionNoPermitida('Solo el pasajero autenticado puede consultar sus penalidades');
+      }
+      if (typeof repositorioViajes?.listarPenalidadesPasajero !== 'function') {
+        throw new DependenciaNoDisponible('La consulta de penalidades no está disponible');
+      }
+      return res.status(200).json(
+        await repositorioViajes.listarPenalidadesPasajero(req.actor.identificador)
+      );
+    },
+
+    pagarPenalidad: async (req, res) => {
+      if (!esPasajero(req.actor)) {
+        throw new OperacionNoPermitida('Solo el pasajero puede registrar el pago de una penalidad');
+      }
+      validarUuid(req.params.tripId, 'tripId');
+      if (typeof repositorioViajes?.pagarPenalidad !== 'function') {
+        throw new DependenciaNoDisponible('El pago simulado de penalidades no está disponible');
+      }
+      const penalidad = await repositorioViajes.pagarPenalidad({
+        identificadorViaje: req.params.tripId,
+        pasajeroId: req.actor.identificador
+      });
+      return res.status(200).json(penalidad);
+    },
+
     solicitar: async (req, res) => {
       validarClaveIdempotencia(req.get('idempotency-key'));
       validarSolicitudViaje(req.body);

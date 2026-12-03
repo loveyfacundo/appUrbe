@@ -125,6 +125,12 @@ test('la política de pasajero rechaza estados inválidos y calcula penalidad tr
   assert.equal(asignado.estadoFinal, ESTADOS.CANCELADO_PASAJERO);
   assert.equal(asignado.penalidadArs, 0);
 
+  const enCamino = politica.resolver({
+    viaje: crearViaje(ESTADOS.EN_CAMINO, otroUsuario),
+    actor
+  });
+  assert.equal(enCamino.penalidadArs, 0);
+
   const llegada = politica.resolver({
     viaje: crearViaje(ESTADOS.EN_ORIGEN, otroUsuario),
     actor
@@ -148,7 +154,7 @@ test('solo el chofer asignado u operador autorizado cancela en sus estados permi
   const politica = new PoliticaCancelaciones();
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const conductor = { identificador: conductorId, roles: ['chofer'] };
-  for (const estado of [ESTADOS.ASIGNADO, ESTADOS.EN_ORIGEN, ESTADOS.EN_CURSO]) {
+  for (const estado of [ESTADOS.ASIGNADO, ESTADOS.EN_CAMINO, ESTADOS.EN_ORIGEN, ESTADOS.EN_CURSO]) {
     assert.equal(
       politica.resolver({
         viaje: crearViaje(estado, conductorId),
@@ -191,6 +197,7 @@ test('solo el chofer asignado u operador autorizado cancela en sus estados permi
     ESTADOS.SOLICITADO,
     ESTADOS.DESPACHANDO,
     ESTADOS.ASIGNADO,
+    ESTADOS.EN_CAMINO,
     ESTADOS.EN_ORIGEN,
     ESTADOS.EN_CURSO
   ]) {
@@ -281,6 +288,35 @@ test('el límite bloquea solicitudes y asignaciones, pero permite resolver un vi
   assert.equal(cancelacionActiva.cancelacion.penalidadArs, 0);
 });
 
+test('cancelar mientras el chofer está en camino registra el estado y no cobra penalidad', async () => {
+  const politicaCancelaciones = new PoliticaCancelaciones({
+    penalidadPasajeroAlLlegarArs: 3450
+  });
+  const modulo = crearModuloViajes({ politicaCancelaciones });
+  const viaje = await solicitar(modulo, 'cancel-before-arrival');
+  const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  await modulo.repositorio.asignarConductor({
+    identificadorViaje: viaje.identificador,
+    conductorId
+  });
+  await modulo.repositorio.actualizarEstadoOperativo({
+    identificadorViaje: viaje.identificador,
+    actorId: conductorId,
+    estado: ESTADOS.EN_CAMINO
+  });
+
+  const cancelacion = await modulo.casosUso.cancelar.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor: { identificador: pasajero, roles: ['pasajero'] },
+    motivo: 'Cancelación antes de la llegada',
+    claveIdempotencia: 'cancel-before-arrival-once',
+    idCorrelacion
+  });
+  assert.equal(cancelacion.estado, ESTADOS.CANCELADO_PASAJERO);
+  assert.equal(cancelacion.cancelacion.estadoAnterior, ESTADOS.EN_CAMINO);
+  assert.equal(cancelacion.cancelacion.penalidadArs, 0);
+});
+
 test('la penalidad configurada se aplica tras llegada y el reintento idempotente no duplica el efecto', async () => {
   const politicaCancelaciones = new PoliticaCancelaciones({
     penalidadPasajeroAlLlegarArs: 3450
@@ -291,6 +327,11 @@ test('la penalidad configurada se aplica tras llegada y el reintento idempotente
   await modulo.repositorio.asignarConductor({
     identificadorViaje: viaje.identificador,
     conductorId
+  });
+  await modulo.repositorio.actualizarEstadoOperativo({
+    identificadorViaje: viaje.identificador,
+    actorId: conductorId,
+    estado: ESTADOS.EN_CAMINO
   });
   await modulo.repositorio.actualizarEstadoOperativo({
     identificadorViaje: viaje.identificador,
@@ -322,6 +363,13 @@ test('completar un viaje con la misma clave no duplica cobro ni eventos externos
     identificadorViaje: viaje.identificador,
     actor,
     claveIdempotencia: 'idempotencia-asignacion',
+    idCorrelacion
+  });
+  await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.EN_CAMINO,
+    claveIdempotencia: 'camino-idempotencia',
     idCorrelacion
   });
   await modulo.casosUso.actualizarEstado.ejecutar({
@@ -389,6 +437,13 @@ test('completar sin métricas GPS usa distancia y duración de la ruta estimada'
   await modulo.casosUso.actualizarEstado.ejecutar({
     identificadorViaje: viaje.identificador,
     actor,
+    estado: ESTADOS.EN_CAMINO,
+    claveIdempotencia: 'camino-sin-gps',
+    idCorrelacion
+  });
+  await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
     estado: ESTADOS.EN_ORIGEN,
     claveIdempotencia: 'llegada-sin-gps',
     idCorrelacion
@@ -434,12 +489,14 @@ test('un reintento completa el cobro persistente si el primer intento falla desp
   const conductorId = crypto.randomUUID();
   const claveSolicitud = crypto.randomUUID();
   const claveAsignacion = crypto.randomUUID();
+  const claveCamino = crypto.randomUUID();
   const claveLlegada = crypto.randomUUID();
   const claveInicio = crypto.randomUUID();
   const claveFinalizacion = crypto.randomUUID();
   const clavesIdempotencia = [
     `${pasajero}:${claveSolicitud}`,
     `${conductorId}:${claveAsignacion}`,
+    `${conductorId}:${claveCamino}`,
     `${conductorId}:${claveLlegada}`,
     `${conductorId}:${claveInicio}`,
     `${conductorId}:${claveFinalizacion}`,
@@ -461,6 +518,13 @@ test('un reintento completa el cobro persistente si el primer intento falla desp
       identificadorViaje: viaje.identificador,
       actor,
       claveIdempotencia: claveAsignacion,
+      idCorrelacion
+    });
+    await modulo.casosUso.actualizarEstado.ejecutar({
+      identificadorViaje: viaje.identificador,
+      actor,
+      estado: ESTADOS.EN_CAMINO,
+      claveIdempotencia: claveCamino,
       idCorrelacion
     });
     await modulo.casosUso.actualizarEstado.ejecutar({

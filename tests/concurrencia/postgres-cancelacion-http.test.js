@@ -42,6 +42,11 @@ test('50 solicitudes HTTP concurrentes de cancelación y llegada conservan un es
     await crearViaje(pool, identificadorViaje, pasajeroId);
     viajeCreado = true;
     await repositorio.asignarConductor({ identificadorViaje, conductorId });
+    await repositorio.actualizarEstadoOperativo({
+      identificadorViaje,
+      actorId: conductorId,
+      estado: ESTADOS.EN_CAMINO
+    });
     http = servidor.listen(0, '127.0.0.1');
     await new Promise((resolve) => http.once('listening', resolve));
 
@@ -101,20 +106,20 @@ test('50 solicitudes HTTP concurrentes de cancelación y llegada conservan un es
       `SELECT estado, estado_previo, penalidad_ars
          FROM historial_estados_viaje
         WHERE viaje_id = $1
-          AND estado IN ('DRIVER_ARRIVING', 'CANCELLED_BY_PASSENGER')`,
+          AND estado IN ('DRIVER_ARRIVED', 'CANCELLED_BY_PASSENGER')`,
       [identificadorViaje]
     )).rows;
     const cancelaciones = historial.filter((fila) => fila.estado === 'CANCELLED_BY_PASSENGER');
-    const llegadas = historial.filter((fila) => fila.estado === 'DRIVER_ARRIVING');
+    const llegadas = historial.filter((fila) => fila.estado === 'DRIVER_ARRIVED');
     assert.equal(final.estado, 'CANCELLED_BY_PASSENGER');
     assert.equal(final.conductor_id, conductorId);
     assert.equal(cancelaciones.length, 1);
     assert.ok(llegadas.length <= 1);
-    if (cancelaciones[0].estado_previo === 'ASSIGNED') {
+    if (cancelaciones[0].estado_previo === 'DRIVER_ARRIVING') {
       assert.equal(llegadas.length, 0);
       assert.equal(cancelaciones[0].penalidad_ars, 0);
     } else {
-      assert.equal(cancelaciones[0].estado_previo, 'DRIVER_ARRIVING');
+      assert.equal(cancelaciones[0].estado_previo, 'DRIVER_ARRIVED');
       assert.equal(llegadas.length, 1);
       assert.equal(cancelaciones[0].penalidad_ars, 3145);
     }

@@ -1,5 +1,5 @@
 import TripMap from './TripMap.jsx';
-import { TRIP_STEPS, dateLabel, statusLabel, statusTone } from '../../utils/trips.js';
+import { TRIP_STEPS, dateLabel, money, statusLabel, statusTone } from '../../utils/trips.js';
 
 export { LocationField } from './LocationField.jsx';
 
@@ -15,6 +15,9 @@ export function RoutePreview({ origin, destination, routeGeometry }) {
 }
 
 export function TripCard({ trip, actions }) {
+  const finalAmount = trip && Number.isFinite(trip.finalAmount) ? trip.finalAmount : null;
+  const estimatedAmount = trip && Number.isFinite(trip.estimatedAmount) ? trip.estimatedAmount : null;
+  const amount = finalAmount ?? estimatedAmount;
   return <article className="card trip-card">
     <div className="map-top"><div><h2 className="card-title">Tu recorrido</h2><p className="card-subtitle">{trip ? trip.driverId ? 'Siguiendo el viaje por calles.' : 'Esperando asignación de chofer.' : 'Mapa de calles activo.'}</p></div><span className={`status-badge${trip ? ` status-${statusTone(trip.status)}` : ''}`}>{trip ? statusLabel(trip.status) : 'Sin viaje activo'}</span></div>
     <div className="map-canvas" style={{ minHeight: '320px', position: 'relative' }}>
@@ -25,11 +28,15 @@ export function TripCard({ trip, actions }) {
       <div className="trip-summary-top"><code className="trip-id">{trip.id}</code><span className="trip-time">{dateLabel(trip.updatedAt)}</span></div>
       <div className="timeline" aria-label="Progreso del viaje">{TRIP_STEPS.map(([status, label], index) => {
         const progress = TRIP_STEPS.findIndex(([value]) => value === trip.status);
-        const failed = ['NO_DRIVERS_AVAILABLE', 'CANCELLED', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_DRIVER'].includes(trip.status);
+        const failed = ['NO_DRIVERS_AVAILABLE', 'CANCELLED', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_OPERATOR'].includes(trip.status);
         const done = !failed && progress >= index && progress >= 0;
         return <div key={status} className={`timeline-step${done ? ' is-done' : ''}${progress === index && !failed ? ' is-current' : ''}`}><span className="timeline-point" /><span>{label}</span></div>;
       })}</div>
       <div className="trip-summary-top"><span className="card-subtitle">{trip.origin?.address} → {trip.destination?.address}</span><CopyButton value={trip.id} notify={() => {}} /></div>
+      {amount != null && <div className="trip-fare-summary">
+        <span>{finalAmount == null ? 'Monto estimado' : 'Monto final'}</span>
+        <strong>{money(amount, trip.currency)}</strong>
+      </div>}
       {(trip.passengerName || trip.driverName || trip.vehicle) && <div className="trip-participant-details">
         {trip.passengerName && <Detail label="Pasajero">{trip.passengerName}</Detail>}
         {trip.driverName && <Detail label="Chofer">{trip.driverName}</Detail>}

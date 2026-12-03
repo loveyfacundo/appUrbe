@@ -1,19 +1,20 @@
 export const EMPTY_LOCATION = { latitude: -27.4514, longitude: -58.9866, address: 'Plaza 25 de Mayo, Resistencia' };
 export const RESISTENCIA_PRESETS = [
   { label: 'Plaza 25 de Mayo (Centro)', address: 'Plaza 25 de Mayo, Resistencia', latitude: -27.4514, longitude: -58.9866 },
-  { label: 'UTN FRRe (French 414)', address: 'French 414, Resistencia, Chaco', latitude: -27.4428, longitude: -58.9792 },
-  { label: 'UNNE Campus Resistencia (Las Heras)', address: 'Av. Las Heras 727, Resistencia', latitude: -27.4647, longitude: -58.9795 },
-  { label: 'Shopping Sarmiento', address: 'Av. Sarmiento 2600, Resistencia', latitude: -27.4278, longitude: -58.9664 },
-  { label: 'Aeropuerto Resistencia', address: 'Ruta 11 Km 1003.5, Resistencia', latitude: -27.4485, longitude: -59.0558 },
-  { label: 'Terminal de Ómnibus', address: 'Av. Mac Lean y Av. Malvinas Argentinas', latitude: -27.4655, longitude: -59.0061 },
-  { label: 'Domo del Centenario', address: 'Av. de los Inmigrantes 300, Resistencia', latitude: -27.4372, longitude: -58.9748 },
-  { label: 'Parque de la Democracia', address: 'Av. Sarmiento 2200, Resistencia', latitude: -27.4326, longitude: -58.9692 }
+  { label: 'UTN FRRe (French 414)', address: 'Universidad Tecnológica Nacional - Facultad Regional Resistencia, French 414, Resistencia', latitude: -27.4512309, longitude: -58.9790529 },
+  { label: 'UNNE Campus Resistencia (Las Heras)', address: 'Campus UNNE Resistencia, Av. Las Heras 727, Resistencia', latitude: -27.4630376, longitude: -58.9853623 },
+  { label: 'Shopping Sarmiento', address: 'Sarmiento Shopping Mall, Av. Sarmiento, Resistencia', latitude: -27.4315884, longitude: -58.9630589 },
+  { label: 'Aeropuerto Resistencia', address: 'Aeropuerto Internacional Resistencia, Fontana, Chaco', latitude: -27.4476154, longitude: -59.0537771 },
+  { label: 'Terminal de Ómnibus', address: 'Estación Terminal de Ómnibus, Cristófani, Resistencia', latitude: -27.456177, longitude: -59.0224481 },
+  { label: 'Domo del Centenario', address: 'Domo del Centenario Zitto Segovia, Rampa, Resistencia', latitude: -27.4369324, longitude: -58.9807971 },
+  { label: 'Parque de la Democracia', address: 'Parque de la Democracia y la Juventud, Resistencia', latitude: -27.4327669, longitude: -58.9700838 }
 ];
 export const TRIP_STEPS = [
   ['REQUESTED', 'Solicitado'],
   ['DISPATCHING', 'Buscando chofer'],
   ['ASSIGNED', 'Chofer asignado'],
   ['DRIVER_ARRIVING', 'En camino'],
+  ['DRIVER_ARRIVED', 'Chofer llegó'],
   ['IN_PROGRESS', 'En viaje'],
   ['COMPLETED', 'Finalizado']
 ];
@@ -57,6 +58,7 @@ export function statusLabel(status) {
     DISPATCHING: 'Buscando chofer',
     ASSIGNED: 'Chofer asignado',
     DRIVER_ARRIVING: 'Chofer en camino',
+    DRIVER_ARRIVED: 'Chofer llegó',
     IN_PROGRESS: 'Viaje en curso',
     COMPLETED: 'Viaje finalizado',
     NO_DRIVERS_AVAILABLE: 'Sin asignación',
@@ -69,6 +71,6 @@ export function statusLabel(status) {
 
 export function statusTone(status) {
   if (['REQUESTED', 'DISPATCHING'].includes(status)) return 'waiting';
-  if (['NO_DRIVERS_AVAILABLE', 'CANCELLED', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_DRIVER'].includes(status)) return 'error';
+  if (['NO_DRIVERS_AVAILABLE', 'CANCELLED', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_OPERATOR'].includes(status)) return 'error';
   return 'active';
 }

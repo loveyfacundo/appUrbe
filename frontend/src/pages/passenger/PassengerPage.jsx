@@ -1,9 +1,20 @@
 import { useState } from 'react';
 import { Guidance, LocationField, RoutePreview, TripCard } from '../../components/trips/TripComponents.jsx';
+import CancellationPanel from '../../components/trips/CancellationPanel.jsx';
 import { request } from '../../services/api.js';
 import { dateLabel, EMPTY_LOCATION, hasValidLocation, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
 
-export default function PassengerPage({ session, notify, trip, setActiveTrip, quote, setQuote }) {
+export default function PassengerPage({
+  session,
+  notify,
+  trip,
+  setActiveTrip,
+  quote,
+  setQuote,
+  cancellationPolicy,
+  cancellationPolicyError,
+  onTripCancelled
+}) {
   const [origin, setOrigin] = useState({ ...RESISTENCIA_PRESETS[1] }); // UTN FRRe por defecto
   const [destination, setDestination] = useState({ ...RESISTENCIA_PRESETS[0] }); // Plaza 25 de Mayo por defecto
   const [presetTarget, setPresetTarget] = useState('destination');
@@ -165,7 +176,22 @@ export default function PassengerPage({ session, notify, trip, setActiveTrip, qu
           {quote && <button className="button button-secondary button-wide" type="button" disabled={busy} onClick={createTrip}>Confirmar y solicitar viaje <span>→</span></button>}
         </form>
       </section>
-      <div>{trip ? <TripCard trip={trip} /> : quote ? <RoutePreview origin={quote.origin} destination={quote.destination} routeGeometry={quote.routeGeometry} /> : <TripCard trip={null} />}<section className="card card-pad guidance-card"><div className="card-header"><div><span className="step-label">SEGUIMIENTO</span><h2 className="card-title" style={{ marginTop: 7 }}>El viaje, paso a paso</h2></div></div><Guidance trip={trip} /></section></div>
+      <div>
+        {trip
+          ? <TripCard trip={trip} />
+          : quote
+            ? <RoutePreview origin={quote.origin} destination={quote.destination} routeGeometry={quote.routeGeometry} />
+            : <TripCard trip={null} />}
+        {trip && <CancellationPanel
+          session={session}
+          trip={trip}
+          policy={cancellationPolicy}
+          policyError={cancellationPolicyError}
+          notify={notify}
+          onCancelled={onTripCancelled}
+        />}
+        <section className="card card-pad guidance-card"><div className="card-header"><div><span className="step-label">SEGUIMIENTO</span><h2 className="card-title" style={{ marginTop: 7 }}>El viaje, paso a paso</h2></div></div><Guidance trip={trip} /></section>
+      </div>
     </div>
   </>;
 }

@@ -35,6 +35,11 @@ function crearViajePrueba(overrides = {}) {
     estado: 'REQUESTED',
     creadoEn: '2026-01-01T00:00:00.000Z',
     actualizadoEn: '2026-01-01T00:00:00.000Z',
+    montoEstimado: null,
+    distanciaEstimadaKm: null,
+    duracionEstimadaMinutos: null,
+    routeGeometry: null,
+    moneda: 'ARS',
     toJSON() {
       return { identificador: this.identificador, estado: this.estado };
     },
@@ -53,12 +58,24 @@ test('repositorio de viajes usa SQL parametrizado y reconstruye la entidad', asy
         fecha_programada: null,
         estado: 'REQUESTED',
         creado_en: '2026-01-01T00:00:00.000Z',
-        actualizado_en: '2026-01-01T00:00:00.000Z'
+        actualizado_en: '2026-01-01T00:00:00.000Z',
+        distancia_estimada_km: '12.345',
+        duracion_estimada_minutos: '18.5',
+        ruta_estimada_geojson: {
+          type: 'LineString',
+          coordinates: [[-58, -34], [-59, -35]]
+        }
       }]
     }]);
   const repositorio = new RepositorioViajesPostgres({ pool });
   const viaje = await repositorio.buscarPorId('7d9f9e3e-4d4d-4c64-bc37-32f3d9b1ce4a');
   assert.equal(viaje.estado, 'REQUESTED');
+  assert.equal(viaje.distanciaEstimadaKm, 12.345);
+  assert.equal(viaje.duracionEstimadaMinutos, 18.5);
+  assert.deepEqual(viaje.routeGeometry, {
+    type: 'LineString',
+    coordinates: [[-58, -34], [-59, -35]]
+  });
   assert.deepEqual(pool.consultas[0].parametros, ['7d9f9e3e-4d4d-4c64-bc37-32f3d9b1ce4a']);
 });
 
@@ -78,7 +95,10 @@ test('guardar confirma viaje e historial en una única transacción', async () =
   const sql = pool.consultas.map(({ texto }) => texto);
   const insercionViaje = pool.consultas.find(({ texto }) => texto.includes('INSERT INTO viajes'));
   assert.equal(insercionViaje.parametros[9], 1350);
-  assert.equal(insercionViaje.parametros[10], 'ARS');
+  assert.equal(insercionViaje.parametros[10], null);
+  assert.equal(insercionViaje.parametros[11], null);
+  assert.equal(insercionViaje.parametros[12], null);
+  assert.equal(insercionViaje.parametros[13], 'ARS');
   assert.equal(sql[0], 'BEGIN');
   assert.ok(sql.some((texto) => texto.includes('INSERT INTO bloqueos_cancelacion')));
   assert.ok(sql.some((texto) => texto.includes('INSERT INTO historial_estados_viaje')));

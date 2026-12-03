@@ -9,7 +9,7 @@ import HistoryPage from '../history/HistoryPage.jsx';
 import PassengerPage from '../passenger/PassengerPage.jsx';
 import { TERMINAL_STATUSES } from '../../utils/trips.js';
 
-function AppShell({ session, notify, logout }) {
+function AppShell({ session, notify, logout, theme, onThemeToggle }) {
   const [section, setSection] = useState('overview');
   const [trip, setTrip] = useState(null);
   const [tripId, setTripId] = useState(sessionStorage.getItem(ACTIVE_TRIP_KEY) || '');
@@ -28,7 +28,7 @@ function AppShell({ session, notify, logout }) {
       if (trip.status === 'COMPLETED') {
         notify('Viaje finalizado. Ya está disponible en tu historial.');
       } else if (trip.status === 'NO_DRIVERS_AVAILABLE') {
-        notify('No encontramos un chofer disponible. El viaje quedó en tu historial.', 'error');
+        notify('No pudimos asignarte un chofer a este viaje. Podés volver a intentarlo en unos minutos.', 'error');
       }
       setTrip(null);
       setTripId('');
@@ -132,10 +132,9 @@ function AppShell({ session, notify, logout }) {
   }, [role, trackedTripId, session.accessToken, notify]);
 
   const nav = useMemo(() => {
-    const items = [{ id: 'overview', icon: '⌂', label: role === 'chofer' ? 'Mi actividad' : 'Inicio' }];
-    if (role === 'pasajero' || role === 'chofer') items.push({ id: 'history', icon: '↻', label: 'Mis viajes' });
-    if (role === 'chofer') items.push({ id: 'driver', icon: '◉', label: 'Panel chofer' });
-    if (role === 'administrador') items.push({ id: 'admin', icon: '⚙', label: 'Administración' });
+    const items = [{ id: 'overview', icon: 'home', label: role === 'chofer' ? 'Mi actividad' : 'Inicio' }];
+    if (role === 'pasajero' || role === 'chofer') items.push({ id: 'history', icon: 'history', label: 'Mis viajes' });
+    if (role === 'administrador') items.push({ id: 'admin', icon: 'settings', label: 'Administración' });
     return items;
   }, [role]);
 
@@ -184,9 +183,10 @@ function AppShell({ session, notify, logout }) {
   }
 
   const commonProps = { session, notify, trip, setTrip, setActiveTrip, loadTrip, quote, setQuote };
+  const driverProps = { ...commonProps, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus };
   let page;
   if (section === 'history') page = <HistoryPage {...{ session, history, loadHistory, loadTrip }} />;
-  else if (section === 'driver' || role === 'chofer') page = <DriverPage {...{ ...commonProps, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus, forcePanel: section === 'driver' }} />;
+  else if (role === 'chofer') page = <DriverPage {...driverProps} />;
   else if (section === 'admin' || role === 'administrador') page = <AdminPage {...commonProps} />;
   else page = <PassengerPage {...commonProps} />;
 
@@ -213,12 +213,14 @@ function AppShell({ session, notify, logout }) {
         connectionText={connectionText}
         trackingConnected={!trackedTripId || streamOnline || TERMINAL_STATUSES.has(trackedTrip?.status)}
         onLogout={logout}
+        theme={theme}
+        onThemeToggle={onThemeToggle}
       />
       <main className="dashboard">
         <aside className="sidebar">
           <div className="sidebar-label">ESPACIO DE TRABAJO</div>
           <nav className="main-nav" aria-label="Secciones">
-            {nav.map((item) => <button key={item.id} className={`nav-item${(section === item.id || (role === 'chofer' && section === 'overview' && item.id === 'overview')) ? ' is-active' : ''}`} type="button" onClick={() => navigate(item.id)}><span className="nav-icon">{item.icon}</span>{item.label}</button>)}
+            {nav.map((item) => <button key={item.id} className={`nav-item${(section === item.id || (role === 'chofer' && section === 'overview' && item.id === 'overview')) ? ' is-active' : ''}`} type="button" onClick={() => navigate(item.id)}><span className="nav-icon"><SectionIcon name={item.icon} /></span>{item.label}</button>)}
           </nav>
           <div className="sidebar-bottom">
             <div className="help-card"><span className="help-icon">✳</span><strong>Modo demostración</strong><p>Esta app se conecta a la API de AppUrbe en el mismo origen.</p></div>
@@ -228,11 +230,29 @@ function AppShell({ session, notify, logout }) {
         <section className="content">
           <div className="page-heading"><div><div className="eyebrow">{title[0]}</div><h1>{title[1]}</h1><p>{title[2]}</p></div></div>
           {page}
+          {role === 'chofer' && section === 'history' && <DriverPage {...driverProps} isHome={false} />}
         </section>
       </main>
       <Footer />
     </div>
   );
+}
+
+function SectionIcon({ name }) {
+  return <svg viewBox="0 0 24 24" aria-hidden="true">
+    {name === 'home' && <>
+      <path d="m3 10 9-7 9 7" />
+      <path d="M5 9v12h14V9M9 21v-6h6v6" />
+    </>}
+    {name === 'history' && <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5m4-1v5l3 2" />
+    </>}
+    {name === 'settings' && <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3m-17.07 7.07 2.12-2.12m9.9-9.9 2.12-2.12" />
+    </>}
+  </svg>;
 }
 
 export default AppShell;

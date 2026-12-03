@@ -1,21 +1,94 @@
-import { useEffect, useRef, useState } from 'react';
-import Field from '../../components/Field.jsx';
-import { Detail, TripCard } from '../../components/trips/TripComponents.jsx';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import DriverAccountSection from '../../components/driver/DriverAccountSection.jsx';
+import DriverAvailabilityBanner from '../../components/driver/DriverAvailabilityBanner.jsx';
+import DriverOfferNotification from '../../components/driver/DriverOfferNotification.jsx';
+import DriverTripSection from '../../components/driver/DriverTripSection.jsx';
 import { request } from '../../services/api.js';
-import { money, statusLabel } from '../../utils/trips.js';
+import {
+  accumulateTripLocation,
+  buildRouteSegments,
+  getTripMeasurements,
+  pointAtRouteProgress
+} from '../../utils/driver-location.js';
+import { fetchRoadGeometry } from '../../utils/routing.js';
+import { statusLabel } from '../../utils/trips.js';
 
-export default function DriverPage({ session, notify, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus }) {
+export default function DriverPage({ session, notify, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus, isHome = true }) {
   const [busy, setBusy] = useState(false);
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [availabilityLocationBusy, setAvailabilityLocationBusy] = useState(false);
+  const [availabilityLocationAttempted, setAvailabilityLocationAttempted] = useState(false);
+  const [availabilityLocationError, setAvailabilityLocationError] = useState('');
+  const [sharingAvailabilityLocation, setSharingAvailabilityLocation] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [locationMode, setLocationMode] = useState('');
   const [offer, setOffer] = useState(null);
   const [offerExpired, setOfferExpired] = useState(false);
   const watchId = useRef(null);
+  const availabilityCoordinates = useRef(null);
+  const availabilityLocationRequestId = useRef(0);
   const locationStartedForTrip = useRef(null);
+  const tripMetricsRef = useRef(null);
+  const demoProgressRef = useRef({ tripId: null, progress: 0 });
   const pollError = useRef(null);
+  const activeTripId = driverTrip?.id;
+  const activeTripStatus = driverTrip?.status;
+  const activeTripOriginLatitude = driverTrip?.origin?.latitude;
+  const activeTripOriginLongitude = driverTrip?.origin?.longitude;
+  const activeTripDestinationLatitude = driverTrip?.destination?.latitude;
+  const activeTripDestinationLongitude = driverTrip?.destination?.longitude;
+  const hasActiveTrip = Boolean(driverTrip && ['ASSIGNED', 'DRIVER_ARRIVING', 'IN_PROGRESS'].includes(driverTrip.status));
+
+  useEffect(() => () => {
+    availabilityLocationRequestId.current += 1;
+  }, []);
+
+  const startAvailabilityLocation = useCallback(() => {
+    if (availabilityLocationBusy || sharingAvailabilityLocation) return;
+    setAvailabilityLocationAttempted(true);
+    setAvailabilityLocationError('');
+    if (!navigator.geolocation) {
+      const message = 'Este navegador no ofrece geolocalización.';
+      setAvailabilityLocationError(message);
+      notify(message, 'error');
+      return;
+    }
+
+    const requestId = availabilityLocationRequestId.current + 1;
+    availabilityLocationRequestId.current = requestId;
+    setAvailabilityLocationBusy(true);
+    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+      if (requestId !== availabilityLocationRequestId.current) return;
+      const coordinates = {
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracyMeters: coords.accuracy
+      };
+      try {
+        await sendDriverLocation(session, coordinates);
+        if (requestId !== availabilityLocationRequestId.current) return;
+        availabilityCoordinates.current = coordinates;
+        setSharingAvailabilityLocation(true);
+        notify('Compartiendo tu ubicación para recibir ofertas cercanas.');
+      } catch (error) {
+        if (requestId === availabilityLocationRequestId.current) {
+          setAvailabilityLocationError(error.message);
+          notify(error.message, 'error');
+        }
+      } finally {
+        if (requestId === availabilityLocationRequestId.current) setAvailabilityLocationBusy(false);
+      }
+    }, (error) => {
+      if (requestId !== availabilityLocationRequestId.current) return;
+      setAvailabilityLocationBusy(false);
+      const message = error.message || 'No se pudo acceder al GPS.';
+      setAvailabilityLocationError(message);
+      notify(message, 'error');
+    }, { enableHighAccuracy: true, timeout: 10000 });
+  }, [availabilityLocationBusy, sharingAvailabilityLocation, session, notify]);
 
   useEffect(() => {
-    if (!sharing || !driverTrip) return undefined;
+    if (!sharing || !activeTripId) return undefined;
     if (locationMode === 'gps') {
       if (!navigator.geolocation) {
         setSharing(false);
@@ -23,67 +96,210 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
         notify('Este navegador no ofrece geolocalización.', 'error');
         return undefined;
       }
-      watchId.current = navigator.geolocation.watchPosition(async ({ coords }) => {
+      let active = true;
+      let sending = false;
+      let latestCoordinates = null;
+      const publishLocation = async (coordinates) => {
+        if (!active || sending || !coordinates) return;
+        sending = true;
         try {
-          await request(`/api/v1/conductores/${encodeURIComponent(session.user.id)}/ubicacion`, {
-            method: 'POST', token: session.accessToken,
-            body: { latitude: coords.latitude, longitude: coords.longitude, accuracyMeters: coords.accuracy }
-          });
+          await sendDriverLocation(session, coordinates);
         } catch (error) {
-          setSharing(false);
-          setLocationMode('');
-          notify(error.message, 'error');
+          if (active) {
+            setSharing(false);
+            setLocationMode('');
+            notify(error.message, 'error');
+          }
+        } finally {
+          sending = false;
         }
+      };
+      watchId.current = navigator.geolocation.watchPosition(({ coords }) => {
+        latestCoordinates = {
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracyMeters: coords.accuracy
+        };
+        if (activeTripStatus === 'IN_PROGRESS') {
+          accumulateTripLocation(tripMetricsRef.current, activeTripId, coords);
+        }
+        publishLocation(latestCoordinates);
       }, (error) => {
+        active = false;
         setSharing(false);
         setLocationMode('');
         notify(error.message || 'Se perdió la señal GPS.', 'error');
       }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 });
+      const timer = setInterval(() => publishLocation(latestCoordinates), 3000);
       return () => {
+        active = false;
+        clearInterval(timer);
         if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
         watchId.current = null;
       };
     }
-    let progress = 0;
-    const origin = driverTrip.origin;
-    const destination = driverTrip.destination;
-    if (!origin || !destination) {
+    const origin = { latitude: activeTripOriginLatitude, longitude: activeTripOriginLongitude };
+    const destination = { latitude: activeTripDestinationLatitude, longitude: activeTripDestinationLongitude };
+    if (activeTripOriginLatitude == null || activeTripOriginLongitude == null ||
+        activeTripDestinationLatitude == null || activeTripDestinationLongitude == null) {
       setSharing(false);
       setLocationMode('');
       notify('El viaje no contiene coordenadas para simular la ubicación.', 'error');
       return undefined;
     }
-    const sendPoint = async () => {
-      const latitude = origin.latitude + (destination.latitude - origin.latitude) * progress;
-      const longitude = origin.longitude + (destination.longitude - origin.longitude) * progress;
+    const controller = new AbortController();
+    let active = true;
+    let sending = false;
+    let timer;
+    const startSimulation = async () => {
+      const geometry = await fetchRoadGeometry(origin, destination, { signal: controller.signal });
+      const segments = buildRouteSegments(geometry.coordinates);
+      if (!segments.length) throw new Error('No se encontró una ruta vial para simular');
+      if (!active) return;
+      if (demoProgressRef.current.tripId !== activeTripId) {
+        demoProgressRef.current = { tripId: activeTripId, progress: 0 };
+      }
+
+      const publishPoint = async () => {
+        if (!active || sending) return;
+        sending = true;
+        try {
+          const point = pointAtRouteProgress(segments, demoProgressRef.current.progress);
+          await sendDriverLocation(session, { ...point, accuracyMeters: 8 });
+          demoProgressRef.current.progress = demoProgressRef.current.progress >= 1
+            ? 0
+            : Math.min(1, demoProgressRef.current.progress + .05);
+        } catch (error) {
+          if (active) {
+            setSharing(false);
+            setLocationMode('');
+            notify(error.message, 'error');
+          }
+        } finally {
+          sending = false;
+        }
+      };
+
+      publishPoint();
+      timer = setInterval(publishPoint, 3000);
+    };
+    startSimulation().catch((error) => {
+      if (!active || error.name === 'AbortError') return;
+      setSharing(false);
+      setLocationMode('');
+      notify(`No se pudo simular el recorrido: ${error.message}`, 'error');
+    });
+    return () => {
+      active = false;
+      if (timer) clearInterval(timer);
+      controller.abort();
+    };
+  }, [
+    sharing,
+    locationMode,
+    activeTripId,
+    activeTripStatus,
+    activeTripOriginLatitude,
+    activeTripOriginLongitude,
+    activeTripDestinationLatitude,
+    activeTripDestinationLongitude,
+    session.accessToken,
+    session.user.id,
+    notify
+  ]);
+
+  useEffect(() => {
+    if (!sharingAvailabilityLocation || driverStatus?.available !== true || driverTrip) return undefined;
+    if (!navigator.geolocation) {
+      setSharingAvailabilityLocation(false);
+      availabilityCoordinates.current = null;
+      setAvailabilityLocationError('Este navegador no ofrece geolocalización.');
+      notify('Este navegador no ofrece geolocalización.', 'error');
+      return undefined;
+    }
+
+    let active = true;
+    let sending = false;
+    let failed = false;
+    const publishLocation = async () => {
+      const coordinates = availabilityCoordinates.current;
+      if (!active || failed || sending || !coordinates) return;
+      sending = true;
       try {
-        await request(`/api/v1/conductores/${encodeURIComponent(session.user.id)}/ubicacion`, {
-          method: 'POST', token: session.accessToken, body: { latitude, longitude, accuracyMeters: 8 }
-        });
-        progress = progress >= 1 ? 0 : progress + .08;
+        await sendDriverLocation(session, coordinates);
       } catch (error) {
-        setSharing(false);
-        setLocationMode('');
-        notify(error.message, 'error');
+        if (active) {
+          failed = true;
+          availabilityCoordinates.current = null;
+          setSharingAvailabilityLocation(false);
+          setAvailabilityLocationError(error.message);
+          notify(error.message, 'error');
+        }
+      } finally {
+        sending = false;
       }
     };
-    sendPoint();
-    const timer = setInterval(sendPoint, 3000);
-    return () => clearInterval(timer);
-  }, [sharing, locationMode, driverTrip, session.accessToken, session.user.id, notify]);
+    const watchId = navigator.geolocation.watchPosition(({ coords }) => {
+      availabilityCoordinates.current = {
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracyMeters: coords.accuracy
+      };
+      publishLocation();
+    }, (error) => {
+      if (!active) return;
+      failed = true;
+      availabilityCoordinates.current = null;
+      setSharingAvailabilityLocation(false);
+      const message = error.message || 'Se perdió la señal GPS.';
+      setAvailabilityLocationError(message);
+      notify(message, 'error');
+    }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 });
+    const timer = setInterval(publishLocation, 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [sharingAvailabilityLocation, driverStatus?.available, Boolean(driverTrip), session.accessToken, session.user.id, notify]);
+
+  useEffect(() => {
+    if (driverStatus?.available !== true || hasActiveTrip || sharingAvailabilityLocation ||
+        availabilityLocationBusy || availabilityLocationAttempted) return;
+    startAvailabilityLocation();
+  }, [
+    driverStatus?.available,
+    hasActiveTrip,
+    sharingAvailabilityLocation,
+    availabilityLocationBusy,
+    availabilityLocationAttempted,
+    startAvailabilityLocation
+  ]);
 
   useEffect(() => {
     if (!driverTrip) {
       setLocationMode('');
       setSharing(false);
+      tripMetricsRef.current = null;
+      setAvailabilityLocationAttempted(false);
+      setAvailabilityLocationError('');
       return;
     }
     if (driverTrip && ['COMPLETED', 'CANCELLED', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_OPERATOR'].includes(driverTrip.status)) {
       setLocationMode('');
       setSharing(false);
+      availabilityCoordinates.current = null;
+      setSharingAvailabilityLocation(false);
+      tripMetricsRef.current = null;
+      setAvailabilityLocationAttempted(false);
+      setAvailabilityLocationError('');
       return;
     }
     if (!driverTrip || locationStartedForTrip.current === driverTrip.id) return;
+    availabilityCoordinates.current = null;
+    setSharingAvailabilityLocation(false);
+    setAvailabilityLocationAttempted(false);
+    setAvailabilityLocationError('');
     locationStartedForTrip.current = driverTrip.id;
     setLocationMode('gps');
     setSharing(true);
@@ -125,6 +341,20 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   }, [driverTrip, session.accessToken, setDriverTrip, notify]);
 
   const status = driverStatus || {};
+  const offerStatusTitle = availabilityLocationBusy
+    ? 'Buscando ubicación'
+    : status.available && !sharingAvailabilityLocation
+      ? 'Ubicación necesaria'
+      : 'Esperando ofertas';
+  const offerStatusMessage = availabilityLocationBusy
+    ? 'Obteniendo tu posición GPS para buscar viajes cercanos.'
+    : status.available && availabilityLocationError
+      ? `${availabilityLocationError} Revisá el permiso de ubicación y reintentá.`
+      : status.available && !sharingAvailabilityLocation
+        ? 'El GPS se activará automáticamente mientras estés disponible.'
+        : status.available
+          ? 'Tu disponibilidad y ubicación están activas; las ofertas aparecerán acá.'
+          : 'Activá tu disponibilidad para recibir solicitudes automáticamente.';
   const answerOffer = async (accept) => {
     if (!offer?.trip?.id) return;
     setBusy(true);
@@ -174,26 +404,58 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   };
 
   const toggleAvailability = async () => {
+    if (availabilityBusy) return;
     const available = !status.available;
+    if (!available) {
+      availabilityLocationRequestId.current += 1;
+      availabilityCoordinates.current = null;
+      setSharingAvailabilityLocation(false);
+      setAvailabilityLocationAttempted(false);
+      setAvailabilityLocationError('');
+      setAvailabilityLocationBusy(false);
+    } else {
+      setAvailabilityLocationAttempted(false);
+      setAvailabilityLocationError('');
+    }
+    setAvailabilityBusy(true);
     try {
       const result = await request(`/api/v1/conductores/${encodeURIComponent(session.user.id)}/disponibilidad`, {
         method: 'PATCH', token: session.accessToken, body: { available }
       });
-      setDriverStatus(result);
-      notify(available ? 'Ahora figurás como disponible.' : 'Dejaste de estar disponible.');
+      setDriverStatus((current) => ({
+        ...current,
+        enabled: result.habilitado,
+        available: result.disponible
+      }));
+      notify(available
+        ? 'Disponibilidad activada. Iniciando el envío de tu ubicación GPS.'
+        : 'Dejaste de estar disponible.');
     } catch (error) {
       notify(error.message, 'error');
+    } finally {
+      setAvailabilityBusy(false);
     }
   };
 
   const advance = async () => {
     const next = ({ ASSIGNED: 'DRIVER_ARRIVING', DRIVER_ARRIVING: 'IN_PROGRESS', IN_PROGRESS: 'COMPLETED' })[driverTrip?.status];
     if (!next) return;
+    const measurements = next === 'COMPLETED'
+      ? getTripMeasurements(tripMetricsRef.current, driverTrip.id)
+      : null;
     try {
       const result = await request(`/api/v1/viajes/${encodeURIComponent(driverTrip.id)}/estado`, {
         method: 'PATCH', token: session.accessToken,
-        body: { status: next, ...(next === 'COMPLETED' ? { distanceKm: 5.2, durationMinutes: 18 } : {}) }
+        body: { status: next, ...(measurements || {}) }
       });
+      if (next === 'IN_PROGRESS') {
+        tripMetricsRef.current = {
+          tripId: driverTrip.id,
+          startedAt: Date.now(),
+          distanceKm: 0,
+          lastPosition: null
+        };
+      }
       setDriverTrip(result);
       if (next === 'COMPLETED') {
         setSharing(false);
@@ -206,15 +468,16 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   };
 
   const toggleDemoLocation = () => {
-    if (sharing) {
+    if (sharing && locationMode === 'demo') {
       setSharing(false);
       setLocationMode('');
-      notify('Se detuvo el envío de ubicación.');
+      notify('Se detuvo la simulación del recorrido.');
       return;
     }
     setLocationMode('demo');
     setSharing(true);
-    notify('Simulación iniciada: el pasajero verá moverse el marcador.');
+    demoProgressRef.current = { tripId: activeTripId, progress: 0 };
+    notify('Simulación iniciada sobre la ruta vial del viaje.');
   };
 
   const startGps = () => {
@@ -222,17 +485,14 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
       notify('Este navegador no ofrece geolocalización.', 'error');
       return;
     }
-    if (sharing) {
+    if (sharing && locationMode === 'gps') {
       setSharing(false);
       setLocationMode('');
       return;
     }
     navigator.geolocation.getCurrentPosition(async ({ coords }) => {
       try {
-        await request(`/api/v1/conductores/${encodeURIComponent(session.user.id)}/ubicacion`, {
-          method: 'POST', token: session.accessToken,
-          body: { latitude: coords.latitude, longitude: coords.longitude, accuracyMeters: coords.accuracy }
-        });
+        await sendDriverLocation(session, coords);
         setLocationMode('gps');
         setSharing(true);
         notify('Compartiendo ubicación GPS.');
@@ -244,130 +504,68 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
     });
   };
 
-  const enabled = status.enabled === true;
-  const ready = Boolean(status.vehicleRegistered);
+  if (!isHome) {
+    if (!offer || driverTrip) return null;
+    return <DriverOfferNotification
+      offer={offer}
+      busy={busy}
+      offerExpired={offerExpired}
+      onExpired={setOfferExpired}
+      onAccept={() => answerOffer(true)}
+      onReject={() => answerOffer(false)}
+    />;
+  }
   return <>
-    <div className={`banner${enabled && status.available ? ' banner-success' : ''}`}><span>{enabled && status.available ? '✓' : '!'}</span><div><strong>{enabled && status.available ? 'Estás disponible para viajar' : 'Completá la configuración de chofer'}</strong>{enabled && status.available ? 'Te avisaremos cuando haya una oferta de viaje para aceptar.' : 'Necesitás completar tu perfil, registrar el vehículo y que un administrador habilite la cuenta.'}</div></div>
+    {driverStatus && <DriverAvailabilityBanner
+      status={status}
+      hasActiveTrip={hasActiveTrip}
+      availabilityLocationBusy={availabilityLocationBusy}
+      availabilityLocationError={availabilityLocationError}
+      sharingAvailabilityLocation={sharingAvailabilityLocation}
+    />}
     <div className="two-column">
-      <section className="card card-pad">
-        <div className="card-header"><div><span className="step-label">TU CUENTA</span><h2 className="card-title" style={{ marginTop: 7 }}>Preparación del chofer</h2><p className="card-subtitle">Un paso por cada requisito.</p></div></div>
-        <div className="checklist">
-          <CheckRow done={status.profileExists === true} label="Perfil de chofer" />
-          <CheckRow done={ready} label="Vehículo registrado" />
-          <CheckRow done={enabled} label="Habilitación administrativa" />
-        </div>
-        {status.profileExists === false && <form className="form-grid" onSubmit={createProfile}>
-          <Field label="Número de licencia"><input name="licenseNumber" required placeholder="LIC-000000" /></Field>
-          <Field label="Vencimiento de licencia"><input name="licenseExpiresAt" type="date" required /></Field>
-          <button className="button button-primary field-full" type="submit">Crear perfil</button>
-        </form>}
-        {status.profileExists && !ready && <form className="form-grid" onSubmit={addVehicle}>
-          <Field label="Patente"><input name="plate" required placeholder="AB 123 CD" /></Field>
-          <Field label="Marca"><input name="brand" required placeholder="Toyota" /></Field>
-          <Field label="Modelo"><input name="model" required placeholder="Etios" /></Field>
-          <Field label="Año"><input name="year" type="number" min="1950" max="2200" defaultValue="2022" required /></Field>
-          <button className="button button-primary field-full" type="submit">Registrar vehículo</button>
-        </form>}
-        {enabled && <div className="switch-row"><div className="switch-copy"><strong>Disponibilidad</strong><span>{driverTrip && !['COMPLETED', 'CANCELLED', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_OPERATOR'].includes(driverTrip.status) ? 'Estás realizando un viaje; tu disponibilidad no se puede cambiar.' : status.available ? 'Aceptás solicitudes de viaje.' : 'Activá tu disponibilidad para recibir viajes.'}</span></div><button className={`switch${status.available ? ' is-on' : ''}`} type="button" role="switch" aria-checked={Boolean(status.available)} disabled={Boolean(driverTrip && !['COMPLETED', 'CANCELLED', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_OPERATOR'].includes(driverTrip.status))} onClick={toggleAvailability} /></div>}
-        {!enabled && ready && <div className="banner"><span>i</span><div>Pedile al administrador que habilite tu perfil con tu ID: <strong>{session.user.id}</strong></div></div>}
-        <button className="text-button" type="button" onClick={loadDriverStatus}>Actualizar estado de la cuenta</button>
-      </section>
-      <section className="card card-pad">
-        <div className="card-header"><div><span className="step-label">OFERTAS Y VIAJE</span><h2 className="card-title" style={{ marginTop: 7 }}>{driverTrip ? 'Tu viaje actual' : 'Ofertas disponibles'}</h2><p className="card-subtitle">{driverTrip ? 'El punto de recogida y tu ubicación en vivo.' : 'Las ofertas dirigidas a vos aparecerán acá.'}</p></div></div>
-        {offer && <div className="driver-current-trip">
-          <OfferExpiryCard offer={offer.offer} origin={offer.trip.origin?.address} destination={offer.trip.destination?.address} passengerName={offer.trip.passengerName} estimatedAmount={offer.trip.estimatedAmount} currency={offer.trip.currency} onExpired={setOfferExpired} />
-          <div className="location-buttons">
-            <button className="button button-primary" type="button" disabled={busy || offerExpired || isOfferExpired(offer.offer.expiresAt)} onClick={() => answerOffer(true)}>{busy ? 'Procesando…' : 'Aceptar oferta'}</button>
-            <button className="button button-ghost" type="button" disabled={busy || offerExpired || isOfferExpired(offer.offer.expiresAt)} onClick={() => answerOffer(false)}>Rechazar</button>
-          </div>
-        </div>}
-        {driverTrip ? <div className="driver-current-trip">
-          <div className="banner banner-success"><span>✓</span><div><strong>{statusLabel(driverTrip.status)}</strong>{driverTrip.origin?.address} → {driverTrip.destination?.address}</div></div>
-          <TripCard trip={driverTrip} />
-          {({ ASSIGNED: ['Ya estoy en camino', 'DRIVER_ARRIVING'], DRIVER_ARRIVING: ['Iniciar viaje', 'IN_PROGRESS'], IN_PROGRESS: ['Finalizar viaje', 'COMPLETED'] })[driverTrip.status] && <button className="button button-primary" type="button" onClick={advance}>{({ ASSIGNED: 'Ya estoy en camino', DRIVER_ARRIVING: 'Iniciar viaje', IN_PROGRESS: 'Finalizar viaje' })[driverTrip.status]} →</button>}
-          {driverTrip.status !== 'COMPLETED' && <div className="location-actions">
-            <span>{sharing ? locationMode === 'gps' ? 'Compartiendo GPS en tiempo real.' : 'Posición simulada cada 3 segundos.' : 'Compartí GPS real o simulá el recorrido.'}</span>
-            <div className="location-buttons">
-              <button className="button button-ghost small-button" type="button" onClick={toggleDemoLocation}>{sharing ? 'Detener' : 'Simular'}</button>
-              <button className="button button-ghost small-button" type="button" onClick={startGps}>{sharing && locationMode === 'gps' ? 'Detener GPS' : 'Usar GPS'}</button>
-            </div>
-          </div>}
-        </div> : !offer && <div className="empty-state"><div><span className="empty-icon">↗</span><strong>Esperando ofertas</strong><p>Activá tu disponibilidad para recibir solicitudes automáticamente.</p></div></div>}
-      </section>
+      <DriverAccountSection
+        status={status}
+        session={session}
+        availabilityBusy={availabilityBusy}
+        availabilityLocationBusy={availabilityLocationBusy}
+        availabilityLocationAttempted={availabilityLocationAttempted}
+        availabilityLocationError={availabilityLocationError}
+        sharingAvailabilityLocation={sharingAvailabilityLocation}
+        hasActiveTrip={hasActiveTrip}
+        onRetryGps={startAvailabilityLocation}
+        onToggleAvailability={toggleAvailability}
+        onCreateProfile={createProfile}
+        onAddVehicle={addVehicle}
+      />
+    <DriverTripSection
+      driverTrip={driverTrip}
+      offer={offer}
+      busy={busy}
+      offerExpired={offerExpired}
+      onOfferExpired={setOfferExpired}
+      onAcceptOffer={() => answerOffer(true)}
+      onRejectOffer={() => answerOffer(false)}
+      onAdvance={advance}
+      sharing={sharing}
+      locationMode={locationMode}
+      onToggleDemoLocation={toggleDemoLocation}
+      onStartGps={startGps}
+      offerStatusTitle={offerStatusTitle}
+      offerStatusMessage={offerStatusMessage}
+      />
     </div>
   </>;
 }
 
-function OfferExpiryCard({ offer, origin, destination, passengerName, estimatedAmount, currency, onExpired }) {
-  const [now, setNow] = useState(Date.now);
-  const [totalMs, setTotalMs] = useState(Math.max(1000, Number(offer.ttlSeconds) * 1000 || 1000));
-  const expiryNotifiedRef = useRef(false);
-
-  useEffect(() => {
-    expiryNotifiedRef.current = false;
-    onExpired(false);
-    const expiresAt = Date.parse(offer.expiresAt);
-    const updateCountdown = () => {
-      const currentTime = Date.now();
-      setNow(currentTime);
-      if (!expiryNotifiedRef.current && (!Number.isFinite(expiresAt) || currentTime >= expiresAt)) {
-        expiryNotifiedRef.current = true;
-        onExpired(true);
-      }
-    };
-    updateCountdown();
-    const timer = setInterval(updateCountdown, 250);
-    return () => clearInterval(timer);
-  }, [offer.expiresAt, onExpired]);
-
-  useEffect(() => {
-    setTotalMs(Math.max(1000, Number(offer.ttlSeconds) * 1000 || 1000));
-  }, [offer.expiresAt]);
-
-  const expiresAt = Date.parse(offer.expiresAt);
-  const remainingMs = Number.isFinite(expiresAt) ? Math.max(0, expiresAt - now) : 0;
-  const remainingSeconds = Math.ceil(remainingMs / 1000);
-  const progress = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
-  const urgent = remainingMs > 0 && remainingMs <= 5000;
-  const countdown = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`;
-
-  return <article className={`offer-expiry-card${urgent ? ' is-urgent' : ''}`}>
-    <div className="offer-expiry-heading">
-      <div className="offer-expiry-route">
-        <strong>Nueva oferta de viaje</strong>
-        <span>{origin} → {destination}</span>
-      </div>
-      <span className="offer-expiry-countdown" aria-live="polite">
-        {remainingMs > 0 ? `Vence en ${countdown}` : 'Oferta vencida'}
-      </span>
-    </div>
-    <div
-      className="offer-countdown-track"
-      role="progressbar"
-      aria-label="Tiempo restante para aceptar la oferta"
-      aria-valuemin="0"
-      aria-valuemax="100"
-      aria-valuenow={Math.round(progress)}
-    >
-      <div className="offer-countdown-fill" style={{ width: `${progress}%` }} />
-    </div>
-    <div className="offer-expiry-fare">
-      <span>Tarifa estimada para el pasajero</span>
-      <strong>{estimatedAmount == null ? 'No disponible' : money(estimatedAmount, currency)}</strong>
-    </div>
-    {passengerName && <p className="offer-expiry-hint">Pasajero: <strong>{passengerName}</strong></p>}
-    <p className="offer-expiry-hint">El importe final se calcula al terminar el viaje.</p>
-    <p className="offer-expiry-hint">
-      {remainingMs > 0 ? 'Respondé antes de que finalice el tiempo.' : 'Actualizando ofertas disponibles…'}
-    </p>
-  </article>;
-}
-
-function isOfferExpired(expiresAt) {
-  const timestamp = Date.parse(expiresAt);
-  return !Number.isFinite(timestamp) || timestamp <= Date.now();
-}
-
-function CheckRow({ done, label }) {
-  return <div className={`check-row${done ? ' is-complete' : ''}`}><span className="check-mark">{done ? '✓' : '·'}</span>{label} {done ? 'completo' : 'pendiente'}</div>;
+function sendDriverLocation(session, coordinates) {
+  return request(`/api/v1/conductores/${encodeURIComponent(session.user.id)}/ubicacion`, {
+    method: 'POST',
+    token: session.accessToken,
+    body: {
+      latitude: coordinates.latitude,
+      longitude: coordinates.longitude,
+      accuracyMeters: coordinates.accuracyMeters ?? coordinates.accuracy
+    }
+  });
 }

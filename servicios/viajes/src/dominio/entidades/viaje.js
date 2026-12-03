@@ -102,6 +102,9 @@ class Viaje {
     cancelacion = null,
     montoEstimado = null,
     montoFinal = null,
+    distanciaEstimadaKm = null,
+    duracionEstimadaMinutos = null,
+    routeGeometry = null,
     moneda = 'ARS'
   }) {
     validarUuid(identificador, 'identificador');
@@ -120,6 +123,14 @@ class Viaje {
     if (montoFinal !== null && (!Number.isInteger(montoFinal) || montoFinal < 0)) {
       throw new ErrorDeValidacion('montoFinal debe ser un entero mayor o igual a cero o null');
     }
+    if (distanciaEstimadaKm !== null &&
+        (!Number.isFinite(distanciaEstimadaKm) || distanciaEstimadaKm < 0)) {
+      throw new ErrorDeValidacion('distanciaEstimadaKm debe ser mayor o igual a cero o null');
+    }
+    if (duracionEstimadaMinutos !== null &&
+        (!Number.isFinite(duracionEstimadaMinutos) || duracionEstimadaMinutos < 0)) {
+      throw new ErrorDeValidacion('duracionEstimadaMinutos debe ser mayor o igual a cero o null');
+    }
     if (typeof moneda !== 'string' || !/^[A-Z]{3}$/.test(moneda)) {
       throw new ErrorDeValidacion('moneda debe ser un código ISO 4217 de tres letras');
     }
@@ -135,6 +146,9 @@ class Viaje {
     this.cancelacion = cancelacion;
     this.montoEstimado = montoEstimado;
     this.montoFinal = montoFinal;
+    this.distanciaEstimadaKm = distanciaEstimadaKm;
+    this.duracionEstimadaMinutos = duracionEstimadaMinutos;
+    this.routeGeometry = routeGeometry;
     this.moneda = moneda;
   }
 
@@ -227,6 +241,13 @@ class Viaje {
       actualizadoEn: this.actualizadoEn,
       montoEstimado: this.montoEstimado,
       montoFinal: this.montoFinal,
+      ...(this.distanciaEstimadaKm !== null
+        ? { distanciaEstimadaKm: this.distanciaEstimadaKm }
+        : {}),
+      ...(this.duracionEstimadaMinutos !== null
+        ? { duracionEstimadaMinutos: this.duracionEstimadaMinutos }
+        : {}),
+      ...(this.routeGeometry ? { routeGeometry: this.routeGeometry } : {}),
       moneda: this.moneda,
       ...(this.cancelacion ? { cancelacion: { ...this.cancelacion } } : {})
     };

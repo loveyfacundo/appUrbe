@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Guidance, LocationField, TripCard } from '../../components/trips/TripComponents.jsx';
+import { Guidance, LocationField, RoutePreview, TripCard } from '../../components/trips/TripComponents.jsx';
 import { request } from '../../services/api.js';
 import { dateLabel, EMPTY_LOCATION, hasValidLocation, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
 
 export default function PassengerPage({ session, notify, trip, setActiveTrip, quote, setQuote }) {
   const [origin, setOrigin] = useState({ ...RESISTENCIA_PRESETS[1] }); // UTN FRRe por defecto
   const [destination, setDestination] = useState({ ...RESISTENCIA_PRESETS[0] }); // Plaza 25 de Mayo por defecto
+  const [presetTarget, setPresetTarget] = useState('destination');
   const [busy, setBusy] = useState(false);
   const [resolvingPickup, setResolvingPickup] = useState(false);
 
@@ -76,7 +77,7 @@ export default function PassengerPage({ session, notify, trip, setActiveTrip, qu
 
       const result = await request('/api/v1/viajes', {
         method: 'POST', token: session.accessToken,
-        body: { origin: cleanOrigin, destination: cleanDestination, scheduledAt: null }
+        body: { origin: cleanOrigin, destination: cleanDestination, scheduledAt: null, quoteId: quote.quoteId }
       });
       setActiveTrip(result);
       setQuote(null);
@@ -133,19 +134,22 @@ export default function PassengerPage({ session, notify, trip, setActiveTrip, qu
             <LocationField type="origin" label="Punto de partida" point={origin} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setOrigin, key, value)} />
             <LocationField type="destination" label="¿A dónde vamos?" point={destination} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setDestination, key, value)} />
           </div>
-          <div style={{ margin: '10px 0 14px' }}>
-            <span style={{ fontSize: '12px', color: '#8fa0b5', display: 'block', marginBottom: '6px' }}>Lugares frecuentes de Resistencia:</span>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          <div className="frequent-places">
+            <span className="frequent-places-label">Lugares frecuentes de Resistencia:</span>
+            <div className="place-target-row" role="group" aria-label="Aplicar lugar frecuente a">
+              <span>Usar como:</span>
+              <button className={`place-target${presetTarget === 'origin' ? ' is-active' : ''}`} type="button" aria-pressed={presetTarget === 'origin'} onClick={() => setPresetTarget('origin')}>Punto de partida</button>
+              <button className={`place-target${presetTarget === 'destination' ? ' is-active' : ''}`} type="button" aria-pressed={presetTarget === 'destination'} onClick={() => setPresetTarget('destination')}>Destino</button>
+            </div>
+            <div className="place-presets">
               {RESISTENCIA_PRESETS.map((p) => (
                 <button
                   key={p.label}
+                  className="place-preset"
                   type="button"
-                  style={{
-                    background: '#1a2738', border: '1px solid #2d425c', borderRadius: '14px',
-                    padding: '4px 10px', fontSize: '11px', color: '#c7d5e4', cursor: 'pointer'
-                  }}
+                  title={`Usar ${p.label} como ${presetTarget === 'origin' ? 'punto de partida' : 'destino'}`}
                   onClick={() => {
-                    setDestination({ ...p });
+                    (presetTarget === 'origin' ? setOrigin : setDestination)({ ...p });
                     setQuote(null);
                   }}
                 >
@@ -156,12 +160,12 @@ export default function PassengerPage({ session, notify, trip, setActiveTrip, qu
           </div>
           <button className="inline-action location-action" type="button" disabled={resolvingPickup} onClick={useLocation}>{resolvingPickup ? 'Buscando dirección del punto…' : '◎ Usar mi ubicación actual como punto de recogida'}</button>
           <p className="card-subtitle">Compartimos con el chofer solo el punto de recogida que indiques, no tu ubicación en vivo.</p>
-          {quote && <><div className="fare-box"><span>Estimación del viaje</span><strong className="fare-amount">{money(quote.amount, quote.currency)}</strong></div><p className="fare-footnote">Estimación válida hasta {dateLabel(quote.expiresAt)}. El monto final puede variar según el recorrido real.</p></>}
+          {quote && <><div className="fare-box"><span>Estimación del viaje</span><strong className="fare-amount">{money(quote.amount, quote.currency)}</strong></div><p className="fare-footnote">Ruta vial: {quote.distanceKm.toLocaleString('es-AR', { maximumFractionDigits: 1 })} km · {Math.ceil(quote.estimatedMinutes)} min aprox. Válida hasta {dateLabel(quote.expiresAt)}; no contempla tráfico en vivo. El monto final puede variar según el recorrido medido.</p></>}
           <button className="button button-primary button-wide" type="submit" disabled={busy || resolvingPickup || !hasValidLocation(origin) || !hasValidLocation(destination)}><span>{busy ? 'Calculando…' : quote ? 'Actualizar estimación' : 'Calcular estimación'}</span><span>↗</span></button>
           {quote && <button className="button button-secondary button-wide" type="button" disabled={busy} onClick={createTrip}>Confirmar y solicitar viaje <span>→</span></button>}
         </form>
       </section>
-      <div><TripCard trip={trip} /><section className="card card-pad guidance-card"><div className="card-header"><div><span className="step-label">SEGUIMIENTO</span><h2 className="card-title" style={{ marginTop: 7 }}>El viaje, paso a paso</h2></div></div><Guidance trip={trip} /></section></div>
+      <div>{trip ? <TripCard trip={trip} /> : quote ? <RoutePreview origin={quote.origin} destination={quote.destination} routeGeometry={quote.routeGeometry} /> : <TripCard trip={null} />}<section className="card card-pad guidance-card"><div className="card-header"><div><span className="step-label">SEGUIMIENTO</span><h2 className="card-title" style={{ marginTop: 7 }}>El viaje, paso a paso</h2></div></div><Guidance trip={trip} /></section></div>
     </div>
   </>;
 }

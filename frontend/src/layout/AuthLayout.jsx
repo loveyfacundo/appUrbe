@@ -1,6 +1,6 @@
 import Brand from './Brand.jsx';
 
-export default function AuthLayout({ title, subtitle, children }) {
+export default function AuthLayout({ title, subtitle, children, themeToggle }) {
   return (
     <main className="auth-screen">
       <section className="auth-intro">
@@ -13,6 +13,7 @@ export default function AuthLayout({ title, subtitle, children }) {
         <div className="intro-footer"><span>BUENOS AIRES, ARGENTINA</span><span>APPURBE · 2026</span></div>
       </section>
       <section className="auth-panel">
+        {themeToggle}
         <div className="auth-panel-inner">
           <div className="mobile-brand"><Brand /></div>
           <div className="auth-heading">

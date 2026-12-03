@@ -59,7 +59,7 @@ export function statusLabel(status) {
     DRIVER_ARRIVING: 'Chofer en camino',
     IN_PROGRESS: 'Viaje en curso',
     COMPLETED: 'Viaje finalizado',
-    NO_DRIVERS_AVAILABLE: 'Sin choferes disponibles',
+    NO_DRIVERS_AVAILABLE: 'Sin asignación',
     CANCELLED: 'Cancelado',
     CANCELLED_BY_PASSENGER: 'Cancelado por pasajero',
     CANCELLED_BY_DRIVER: 'Cancelado por chofer',

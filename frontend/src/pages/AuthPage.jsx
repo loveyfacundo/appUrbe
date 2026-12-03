@@ -3,7 +3,7 @@ import AuthLayout from '../layout/AuthLayout.jsx';
 import LoginPage from './login/LoginPage.jsx';
 import RegisterPage from './register/RegisterPage.jsx';
 
-export default function AuthPage({ notify, onLogin }) {
+export default function AuthPage({ notify, onLogin, themeToggle }) {
   const [mode, setMode] = useState('login');
   const registering = mode === 'register';
 
@@ -11,6 +11,7 @@ export default function AuthPage({ notify, onLogin }) {
     <AuthLayout
       title={registering ? 'Empezá tu viaje.' : 'Qué bueno verte.'}
       subtitle={registering ? 'Creá tu cuenta para usar AppUrbe.' : 'Ingresá a tu cuenta para continuar.'}
+      themeToggle={themeToggle}
     >
       <div className="auth-tabs" role="tablist" aria-label="Acceso">
         <button

@@ -5,6 +5,11 @@ vigente y cercanos al origen. Se excluyen quienes tengan un viaje activo o una
 oferta pendiente. El servidor envía las ofertas de a una; el chofer puede
 aceptar o rechazar desde su panel sin ingresar el ID del viaje.
 
+En el panel, al activar la disponibilidad el navegador solicita permiso para
+compartir el GPS e inicia las actualizaciones automáticamente cada 3 segundos.
+La ubicación se sigue compartiendo mientras el chofer esté disponible; al
+desactivar la disponibilidad, la última posición vence en 15 segundos.
+
 El panel consulta su oferta en `GET /api/v1/viajes/ofertas/actual` y responde
 en `POST /api/v1/viajes/:tripId/oferta` con `{"accept": true}` o
 `{"accept": false}`. Las rutas anteriores `GET /api/v1/viajes/ofertas` y

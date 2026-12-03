@@ -1,6 +1,7 @@
 import Brand from '../Brand.jsx';
+import ThemeToggle from '../../components/ThemeToggle.jsx';
 
-export default function Header({ session, online, connectionText, trackingConnected, onLogout }) {
+export default function Header({ session, online, connectionText, trackingConnected, onLogout, theme, onThemeToggle }) {
   const connectionIsHealthy = online && trackingConnected;
 
   return (
@@ -16,6 +17,7 @@ export default function Header({ session, online, connectionText, trackingConnec
           <span className="user-name">{session.user.name}</span>
           <span className="role-badge">{roleLabel(session.user.role)}</span>
         </div>
+        <ThemeToggle theme={theme} onToggle={onThemeToggle} />
         <button
           className="icon-button"
           type="button"

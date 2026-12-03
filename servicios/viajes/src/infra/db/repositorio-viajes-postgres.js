@@ -54,7 +54,7 @@ async function bloquearFilaLimite(cliente, usuarioId) {
     [usuarioId]
   );
   const resultado = await cliente.query(
-    `SELECT bloqueado_hasta
+    `SELECT bloqueado_hasta, intentos_reiniciados_en
        FROM bloqueos_cancelacion
       WHERE usuario_id = $1
       FOR UPDATE`,
@@ -85,8 +85,14 @@ async function bloquearSiExcedeLimite(cliente, {
        FROM historial_estados_viaje
       WHERE actor_id = $1
         AND estado = ANY($2::varchar[])
-        AND ocurrido_en > NOW() - ($3 * INTERVAL '1 millisecond')`,
-    [actorId, ESTADOS_CANCELACION_CONTABILIZADOS, politicaCancelaciones.periodoCancelacionesMs]
+       AND ocurrido_en > NOW() - ($3 * INTERVAL '1 millisecond')
+       AND ($4::timestamptz IS NULL OR ocurrido_en > $4::timestamptz)`,
+    [
+      actorId,
+      ESTADOS_CANCELACION_CONTABILIZADOS,
+      politicaCancelaciones.periodoCancelacionesMs,
+      filaLimite.intentos_reiniciados_en
+    ]
   );
   if (resultado.rows[0].cantidad < politicaCancelaciones.limiteCancelaciones) return null;
 
@@ -157,6 +163,21 @@ function convertirFila(fila) {
     routeGeometry: fila.ruta_estimada_geojson ?? null,
     moneda: fila.moneda || 'ARS'
   });
+}
+
+function convertirPenalidad(fila) {
+  return {
+    tripId: fila.viaje_id,
+    amount: Number(fila.penalidad_ars),
+    currency: 'ARS',
+    reason: fila.motivo,
+    previousStatus: fila.estado_previo,
+    status: fila.penalidad_pagada ? 'PAID' : 'PENDING',
+    createdAt: new Date(fila.ocurrido_en).toISOString(),
+    paidAt: fila.penalidad_pagada_en
+      ? new Date(fila.penalidad_pagada_en).toISOString()
+      : null
+  };
 }
 
 function sincronizarEvento(evento, viaje, estado) {
@@ -245,7 +266,8 @@ class RepositorioViajesPostgres extends RepositorioViajes {
     const tipoActor = TIPO_ACTOR_POR_ESTADO_CANCELACION[viaje?.estado];
     if (viaje && tipoActor) {
       const historial = await this.pool.query(
-        `SELECT actor_id, motivo, estado_previo, penalidad_ars, ocurrido_en
+        `SELECT actor_id, motivo, estado_previo, penalidad_ars, ocurrido_en,
+                penalidad_pagada, penalidad_pagada_en
            FROM historial_estados_viaje
           WHERE viaje_id = $1 AND estado = $2
           ORDER BY ocurrido_en DESC, id DESC
@@ -259,6 +281,10 @@ class RepositorioViajesPostgres extends RepositorioViajes {
           actorId: cancelacion.actor_id,
           estadoAnterior: cancelacion.estado_previo,
           penalidadArs: cancelacion.penalidad_ars,
+          penalidadPagada: cancelacion.penalidad_pagada,
+          penalidadPagadaEn: cancelacion.penalidad_pagada_en
+            ? new Date(cancelacion.penalidad_pagada_en).toISOString()
+            : null,
           moneda: 'ARS',
           motivo: cancelacion.motivo,
           ocurridoEn: new Date(cancelacion.ocurrido_en).toISOString()
@@ -266,6 +292,53 @@ class RepositorioViajesPostgres extends RepositorioViajes {
       }
     }
     return viaje;
+  }
+
+  async listarPenalidadesPasajero(pasajeroId) {
+    const resultado = await this.pool.query(
+      `SELECT h.viaje_id, h.penalidad_ars, h.motivo, h.estado_previo,
+              h.ocurrido_en, h.penalidad_pagada, h.penalidad_pagada_en
+         FROM historial_estados_viaje h
+         JOIN viajes v ON v.id = h.viaje_id
+        WHERE v.pasajero_id = $1
+          AND h.estado = 'CANCELLED_BY_PASSENGER'
+          AND h.penalidad_ars > 0
+        ORDER BY h.ocurrido_en DESC, h.id DESC`,
+      [pasajeroId]
+    );
+    return resultado.rows.map(convertirPenalidad);
+  }
+
+  async pagarPenalidad({ identificadorViaje, pasajeroId }) {
+    return ejecutarEnTransaccion(this.pool, async (cliente) => {
+      const resultado = await cliente.query(
+        `SELECT h.id, h.viaje_id, h.penalidad_ars, h.motivo, h.estado_previo,
+                h.ocurrido_en, h.penalidad_pagada, h.penalidad_pagada_en
+           FROM historial_estados_viaje h
+           JOIN viajes v ON v.id = h.viaje_id
+          WHERE h.viaje_id = $1
+            AND v.pasajero_id = $2
+            AND h.estado = 'CANCELLED_BY_PASSENGER'
+            AND h.penalidad_ars > 0
+          FOR UPDATE OF h`,
+        [identificadorViaje, pasajeroId]
+      );
+      if (resultado.rowCount === 0) throw new RecursoNoEncontrado();
+
+      const penalidad = resultado.rows[0];
+      if (!penalidad.penalidad_pagada) {
+        const actualizado = await cliente.query(
+          `UPDATE historial_estados_viaje
+              SET penalidad_pagada = TRUE, penalidad_pagada_en = NOW()
+            WHERE id = $1
+          RETURNING viaje_id, penalidad_ars, motivo, estado_previo, ocurrido_en,
+                    penalidad_pagada, penalidad_pagada_en`,
+          [penalidad.id]
+        );
+        return convertirPenalidad(actualizado.rows[0]);
+      }
+      return convertirPenalidad(penalidad);
+    });
   }
 
   async iniciarDespacho(identificadorViaje) {
@@ -517,6 +590,7 @@ class RepositorioViajesPostgres extends RepositorioViajes {
         throw new OperacionNoPermitida('Solo el conductor asignado puede actualizar el estado');
       }
 
+      if (estado === ESTADOS.EN_CAMINO) viaje.marcarEnCamino(actorId);
       if (estado === ESTADOS.EN_ORIGEN) viaje.llegarAlOrigen(actorId);
       if (estado === ESTADOS.EN_CURSO) viaje.iniciarEnCurso(actorId);
       if (estado === ESTADOS.FINALIZADO) viaje.finalizar(actorId);

@@ -1,4 +1,5 @@
 import { TripCard } from '../trips/TripComponents.jsx';
+import CancellationPanel from '../trips/CancellationPanel.jsx';
 import OfferExpiryCard, { isOfferExpired } from './OfferExpiryCard.jsx';
 import { statusLabel } from '../../utils/trips.js';
 
@@ -16,11 +17,17 @@ export default function DriverTripSection({
   onToggleDemoLocation,
   onStartGps,
   offerStatusTitle,
-  offerStatusMessage
+  offerStatusMessage,
+  session,
+  notify,
+  cancellationPolicy,
+  cancellationPolicyError,
+  onTripCancelled
 }) {
   const tripAction = driverTrip && ({
     ASSIGNED: ['Ya estoy en camino', 'DRIVER_ARRIVING'],
-    DRIVER_ARRIVING: ['Iniciar viaje', 'IN_PROGRESS'],
+    DRIVER_ARRIVING: ['Marcar que llegué', 'DRIVER_ARRIVED'],
+    DRIVER_ARRIVED: ['Iniciar viaje', 'IN_PROGRESS'],
     IN_PROGRESS: ['Finalizar viaje', 'COMPLETED']
   })[driverTrip.status];
 
@@ -38,6 +45,14 @@ export default function DriverTripSection({
       <TripCard
         trip={driverTrip}
         actions={tripAction && <button className="button button-primary" type="button" onClick={onAdvance}>{tripAction[0]} →</button>}
+      />
+      <CancellationPanel
+        session={session}
+        trip={driverTrip}
+        policy={cancellationPolicy}
+        policyError={cancellationPolicyError}
+        notify={notify}
+        onCancelled={onTripCancelled}
       />
       {driverTrip.status !== 'COMPLETED' && <div className="location-actions">
         <span>{sharing ? locationMode === 'gps' ? 'Compartiendo GPS en tiempo real.' : 'Posición simulada cada 3 segundos.' : 'Compartí GPS real o simulá el recorrido.'}</span>

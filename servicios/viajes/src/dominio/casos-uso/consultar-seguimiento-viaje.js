@@ -10,6 +10,7 @@ const { esChofer } = require('../actores');
 
 const ESTADOS_ACTIVOS = [
   ESTADOS.ASIGNADO,
+  ESTADOS.EN_CAMINO,
   ESTADOS.EN_ORIGEN,
   ESTADOS.EN_CURSO
 ];

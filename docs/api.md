@@ -60,6 +60,7 @@ servicio de rutas se configura con `ROUTING_API_URL`.
 
 | Método | Ruta | Acceso |
 |---|---|---|
+| GET | `/api/v1/viajes/politica-cancelaciones` | Usuario autenticado |
 | POST | `/api/v1/viajes` | Pasajero |
 | GET | `/api/v1/viajes/ofertas` | Chofer |
 | POST | `/api/v1/viajes/:tripId/ofertas/respuesta` | Chofer al que se ofreció el viaje |
@@ -128,7 +129,31 @@ Ejemplo de cancelación:
 }
 ```
 
-En estado `ASSIGNED`, tanto el pasajero propietario como el chofer asignado pueden cancelar el viaje. La cancelación es terminal; un reintento con la misma clave de idempotencia devuelve la respuesta original.
+La cancelación es terminal; un reintento con la misma clave de idempotencia devuelve la respuesta original.
+
+La política se consulta en `GET /api/v1/viajes/politica-cancelaciones` y devuelve
+`passengerPenaltyAtDriverArrived` (ARS), `maxCancellations`, `periodDays` y
+`blockHours`. Por defecto, la penalidad para el pasajero es ARS 1000 al cancelar
+en `DRIVER_ARRIVED`, después de que el chofer marca que llegó al origen. El
+pasajero puede cancelar sin penalidad en `REQUESTED`, `DISPATCHING`, `ASSIGNED`
+o `DRIVER_ARRIVING`, y con penalidad en `DRIVER_ARRIVED`. El chofer asignado
+puede cancelar en `ASSIGNED`, `DRIVER_ARRIVING`, `DRIVER_ARRIVED` o `IN_PROGRESS`
+y no recibe penalidad. Las cancelaciones de
+pasajero y chofer cuentan para el límite de 3 cada 30 días; al alcanzar ese
+límite se bloquean nuevas cancelaciones durante 24 horas. Las cancelaciones de
+operador no cuentan para el límite. Estos valores pueden cambiarse con
+`PENALIDAD_CANCELACION_LLEGADA_ARS`, `LIMITE_CANCELACIONES`,
+`PERIODO_CANCELACIONES_DIAS` y `BLOQUEO_CANCELACIONES_HORAS`.
+
+La respuesta de cancelación conserva el contrato del viaje e incluye un objeto
+`cancellation` con `actorType`, `previousStatus`, `penaltyAmount`, `currency`,
+`reason` y `occurredAt`; puede incluir `actorId`. El monto devuelto es la
+penalidad efectivamente aplicada, que puede ser cero.
+
+El pasajero puede consultar sus penalidades en `GET /api/v1/viajes/penalidades`.
+El endpoint incluye pendientes y pagadas. `POST /api/v1/viajes/penalidades/{tripId}/pago`
+registra el pago simulado de una penalidad propia; no procesa un cargo real y
+puede repetirse sin duplicar el efecto.
 
 Ejemplo de actualización de estado:
 
@@ -165,7 +190,7 @@ con monto final registrado.
 ## Estados y códigos comunes
 
 Estados: `REQUESTED`, `DISPATCHING`, `ASSIGNED`, `DRIVER_ARRIVING`,
-`IN_PROGRESS`, `COMPLETED`, `NO_DRIVERS_AVAILABLE`, `CANCELLED_BY_PASSENGER`,
+`DRIVER_ARRIVED`, `IN_PROGRESS`, `COMPLETED`, `NO_DRIVERS_AVAILABLE`, `CANCELLED_BY_PASSENGER`,
 `CANCELLED_BY_DRIVER` y `CANCELLED_BY_OPERATOR`.
 
 | Código | Uso |

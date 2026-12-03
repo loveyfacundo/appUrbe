@@ -11,6 +11,7 @@ function crearRutasViajes({
   repositorioViajes,
   repositorioIdentidad,
   cobroSimulado,
+  politicaCancelaciones,
   cotizador
 }) {
   const router = express.Router();
@@ -21,10 +22,14 @@ function crearRutasViajes({
     repositorioViajes,
     repositorioIdentidad,
     cobroSimulado,
+    politicaCancelaciones,
     cotizador
   });
   router.use(autenticar);
   if (limitarOperaciones) router.use(limitarOperaciones);
+  router.get('/politica-cancelaciones', controlador.politicaCancelaciones);
+  router.get('/penalidades', controlador.penalidadesPasajero);
+  router.post('/penalidades/:tripId/pago', controlador.pagarPenalidad);
   router.get('/historial/pasajero', controlador.historialPasajero);
   router.get('/historial/conductor', controlador.historialConductor);
   router.get('/operador/en-curso', controlador.viajesEnCurso);

@@ -132,6 +132,45 @@ paths:
       x-authorization: El usuario autenticado solo puede solicitar viajes para sí mismo.
       x-idempotency: Obligatoria. La misma clave y el mismo usuario devuelve la primera respuesta durante 24 horas.
       x-dispatch: Las solicitudes inmediatas buscan choferes dentro de 5 km; las programadas a futuro permanecen REQUESTED.
+  /api/v1/viajes/penalidades:
+    get:
+      tags: [Pagos]
+      summary: Consultar las penalidades aplicadas al pasajero autenticado
+      operationId: consultarPenalidadesPasajero
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Penalidades pendientes y pagadas, ordenadas por fecha de aplicación.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Penalty' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      x-authorization: Solo devuelve penalidades del pasajero autenticado.
+  /api/v1/viajes/penalidades/{tripId}/pago:
+    post:
+      tags: [Pagos]
+      summary: Registrar el pago simulado de una penalidad propia
+      operationId: registrarPagoSimuladoPenalidad
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Penalidad marcada como pagada para la demostración, sin procesar un cargo real.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Penalty' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-authorization: Solo el pasajero propietario puede marcar como pagada su penalidad.
+      x-idempotency: Repetir la solicitud conserva el mismo estado pagado y no duplica el efecto.
   /api/v1/viajes/ofertas:
     get:
       tags: [Viajes]
@@ -298,7 +337,7 @@ paths:
               required: [status]
               additionalProperties: false
               properties:
-                status: { type: string, enum: [DRIVER_ARRIVING, IN_PROGRESS, COMPLETED] }
+                status: { type: string, enum: [DRIVER_ARRIVING, DRIVER_ARRIVED, IN_PROGRESS, COMPLETED] }
       responses:
         '200':
           description: Estado actualizado.
@@ -506,7 +545,7 @@ components:
         destination: { $ref: '#/components/schemas/Coordinates' }
         status:
           type: string
-          enum: [REQUESTED, DISPATCHING, ASSIGNED, DRIVER_ARRIVING, IN_PROGRESS, COMPLETED, NO_DRIVERS_AVAILABLE, CANCELLED, CANCELLED_BY_PASSENGER, CANCELLED_BY_DRIVER, CANCELLED_BY_OPERATOR]
+          enum: [REQUESTED, DISPATCHING, ASSIGNED, DRIVER_ARRIVING, DRIVER_ARRIVED, IN_PROGRESS, COMPLETED, NO_DRIVERS_AVAILABLE, CANCELLED, CANCELLED_BY_PASSENGER, CANCELLED_BY_DRIVER, CANCELLED_BY_OPERATOR]
         scheduledAt: { type: string, format: date-time, nullable: true }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -516,11 +555,23 @@ components:
           properties:
             actorType: { type: string, enum: [PASAJERO, CHOFER, OPERADOR] }
             actorId: { type: string, format: uuid }
-            previousStatus: { type: string, enum: [REQUESTED, DISPATCHING, ASSIGNED, DRIVER_ARRIVING, IN_PROGRESS] }
+            previousStatus: { type: string, enum: [REQUESTED, DISPATCHING, ASSIGNED, DRIVER_ARRIVING, DRIVER_ARRIVED, IN_PROGRESS] }
             penaltyAmount: { type: integer, minimum: 0 }
             currency: { type: string, enum: [ARS] }
             reason: { type: string, minLength: 3, maxLength: 500 }
             occurredAt: { type: string, format: date-time }
+    Penalty:
+      type: object
+      required: [tripId, amount, currency, reason, previousStatus, status, createdAt, paidAt]
+      properties:
+        tripId: { type: string, format: uuid }
+        amount: { type: integer, minimum: 1 }
+        currency: { type: string, enum: [ARS] }
+        reason: { type: string, minLength: 3, maxLength: 500 }
+        previousStatus: { type: string, enum: [DRIVER_ARRIVED] }
+        status: { type: string, enum: [PENDING, PAID] }
+        createdAt: { type: string, format: date-time }
+        paidAt: { type: string, format: date-time, nullable: true }
     TripOffer:
       type: object
       required: [tripId, expiresAt, ttlSeconds, distanceMeters, origin, destination]

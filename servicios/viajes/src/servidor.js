@@ -126,6 +126,7 @@ function crearServidor({
     repositorioViajes: modulo.repositorio,
     repositorioIdentidad: servicioIdentidad.repositorio,
     cobroSimulado: modulo.casosUso.actualizarEstado.cobroSimulado,
+    politicaCancelaciones: modulo.politicaCancelaciones,
     cotizador,
     autenticar: autenticarIdentidad,
     limitarOperaciones: crearLimitadorOperaciones('viajes', 120),

@@ -10,6 +10,7 @@ const { crearServidor } = require('../src/servidor');
 const { GestorOfertas } = require('../../asignacion/src/gestionar-ofertas');
 const { RepositorioOfertasMemoria } = require('../../asignacion/src/repositorio-ofertas-memoria');
 const { crearCotizadorDePrueba } = require('../../tarifas/tests/cotizador-prueba');
+const { PoliticaCancelaciones } = require('../src/dominio/politica-cancelaciones');
 
 const SECRET = 'clave-de-prueba-de-al-menos-32-caracteres';
 const pasajeroId = '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
@@ -153,7 +154,14 @@ function crearLectorSse(cuerpo) {
 }
 
 test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
-  const modulo = crearModuloViajes();
+  const modulo = crearModuloViajes({
+    politicaCancelaciones: new PoliticaCancelaciones({
+      penalidadPasajeroAlLlegarArs: 1500,
+      limiteCancelaciones: 4,
+      periodoCancelacionesMs: 14 * 24 * 60 * 60 * 1000,
+      bloqueoCancelacionesMs: 12 * 60 * 60 * 1000
+    })
+  });
   const driverId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const repositorioFlota = crearFlotaDisponible(driverId);
   await repositorioFlota.guardarUbicacion({
@@ -170,6 +178,17 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
     verificadorPostgres: { verificar: async () => {} }
   });
   const baseUrl = await iniciarApp(t, { composicion });
+  const politicaResponse = await fetch(
+    `${baseUrl}/api/v1/viajes/politica-cancelaciones`,
+    { headers: headers() }
+  );
+  assert.equal(politicaResponse.status, 200);
+  assert.deepEqual(await politicaResponse.json(), {
+    passengerPenaltyAtDriverArrived: 1500,
+    maxCancellations: 4,
+    periodDays: 14,
+    blockHours: 12
+  });
   const estimacion = await fetch(`${baseUrl}/api/v1/tarifas/estimacion`, {
     method: 'POST',
     headers: headers(),
@@ -216,6 +235,139 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
   assert.deepEqual(await cancelacionRepetida.json(), cancelado);
   assert.equal(modulo.publicador.eventos.filter((evento) =>
     evento.eventType === 'TripCancelled').length, 1);
+});
+
+test('HTTP devuelve la penalidad efectiva al cancelar cuando el chofer llegó al origen', async (t) => {
+  const modulo = crearModuloViajes({
+    politicaCancelaciones: new PoliticaCancelaciones({
+      penalidadPasajeroAlLlegarArs: 2300
+    })
+  });
+  const driverId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const viajeSolicitado = await modulo.casosUso.solicitar.ejecutar({
+    pasajeroId,
+    origen: {
+      latitud: ubicaciones.origin.latitude,
+      longitud: ubicaciones.origin.longitude,
+      direccion: ubicaciones.origin.address
+    },
+    destino: {
+      latitud: ubicaciones.destination.latitude,
+      longitud: ubicaciones.destination.longitude,
+      direccion: ubicaciones.destination.address
+    },
+    claveIdempotencia: crypto.randomUUID(),
+    idCorrelacion: correlationId
+  });
+  const viaje = await modulo.repositorio.buscarPorId(viajeSolicitado.identificador);
+  viaje.asignar(driverId);
+  viaje.marcarEnCamino(driverId);
+  viaje.llegarAlOrigen(driverId);
+  await modulo.repositorio.guardar(viaje);
+
+  const baseUrl = await iniciarApp(t, { modulo });
+  const respuesta = await fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.identificador}/cancelacion`,
+    {
+      method: 'POST',
+      headers: { ...headers(), 'idempotency-key': crypto.randomUUID() },
+      body: JSON.stringify({ reason: 'Cambio de planes' })
+    }
+  );
+  assert.equal(respuesta.status, 200);
+  const cancelado = await respuesta.json();
+  assert.equal(cancelado.status, 'CANCELLED_BY_PASSENGER');
+  const { occurredAt, ...detallesCancelacion } = cancelado.cancellation;
+  assert.deepEqual(detallesCancelacion, {
+    actorType: 'PASAJERO',
+    previousStatus: 'DRIVER_ARRIVED',
+    penaltyAmount: 2300,
+    currency: 'ARS',
+    reason: 'Cambio de planes',
+    actorId: pasajeroId
+  });
+  assert.ok(Number.isFinite(Date.parse(occurredAt)));
+});
+
+test('HTTP permite consultar y registrar el pago simulado de una penalidad propia', async (t) => {
+  const modulo = crearModuloViajes({
+    politicaCancelaciones: new PoliticaCancelaciones({
+      penalidadPasajeroAlLlegarArs: 2300
+    })
+  });
+  const driverId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const tokenPasajero = crearToken(pasajeroId, { roles: ['pasajero'] });
+  const viajeSolicitado = await modulo.casosUso.solicitar.ejecutar({
+    pasajeroId,
+    origen: {
+      latitud: ubicaciones.origin.latitude,
+      longitud: ubicaciones.origin.longitude,
+      direccion: ubicaciones.origin.address
+    },
+    destino: {
+      latitud: ubicaciones.destination.latitude,
+      longitud: ubicaciones.destination.longitude,
+      direccion: ubicaciones.destination.address
+    },
+    claveIdempotencia: crypto.randomUUID(),
+    idCorrelacion: correlationId
+  });
+  const viaje = await modulo.repositorio.buscarPorId(viajeSolicitado.identificador);
+  viaje.asignar(driverId).marcarEnCamino(driverId).llegarAlOrigen(driverId);
+  await modulo.repositorio.guardar(viaje);
+
+  const baseUrl = await iniciarApp(t, { modulo });
+  const cancelacion = await fetch(
+    `${baseUrl}/api/v1/viajes/${viaje.identificador}/cancelacion`,
+    {
+      method: 'POST',
+      headers: { ...headers(tokenPasajero), 'idempotency-key': crypto.randomUUID() },
+      body: JSON.stringify({ reason: 'Cambio de planes' })
+    }
+  );
+  assert.equal(cancelacion.status, 200);
+
+  const consulta = await fetch(`${baseUrl}/api/v1/viajes/penalidades`, {
+    headers: headers(tokenPasajero)
+  });
+  assert.equal(consulta.status, 200);
+  const pendientes = await consulta.json();
+  assert.equal(pendientes.length, 1);
+  assert.equal(pendientes[0].tripId, viaje.identificador);
+  assert.equal(pendientes[0].amount, 2300);
+  assert.equal(pendientes[0].status, 'PENDING');
+
+  const pagar = () => fetch(
+    `${baseUrl}/api/v1/viajes/penalidades/${viaje.identificador}/pago`,
+    {
+      method: 'POST',
+      headers: headers(tokenPasajero)
+    }
+  );
+  const primerPago = await pagar();
+  assert.equal(primerPago.status, 200);
+  const penalidadPagada = await primerPago.json();
+  assert.equal(penalidadPagada.status, 'PAID');
+  assert.equal(penalidadPagada.amount, 2300);
+  assert.ok(Number.isFinite(Date.parse(penalidadPagada.paidAt)));
+
+  const reintento = await pagar();
+  assert.equal(reintento.status, 200);
+  assert.deepEqual(await reintento.json(), penalidadPagada);
+  const consultaActualizada = await fetch(`${baseUrl}/api/v1/viajes/penalidades`, {
+    headers: headers(tokenPasajero)
+  });
+  assert.equal((await consultaActualizada.json())[0].status, 'PAID');
+
+  const tokenOtroPasajero = crearToken(otroUsuarioId, { roles: ['pasajero'] });
+  const pagoAjeno = await fetch(
+    `${baseUrl}/api/v1/viajes/penalidades/${viaje.identificador}/pago`,
+    {
+      method: 'POST',
+      headers: headers(tokenOtroPasajero)
+    }
+  );
+  assert.equal(pagoAjeno.status, 404);
 });
 
 test('HTTP despacha por proximidad y permite consultar, rechazar y aceptar ofertas', async (t) => {
@@ -716,11 +868,20 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
   });
   assert.equal(respuesta.status, 200);
   assert.equal((await respuesta.json()).status, 'DRIVER_ARRIVING');
-  const iniciar = await cambiarEstadoRequest(
+  const llegada = await cambiarEstadoRequest(
     baseUrl,
     creado.identificador,
     token,
     '7a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    'DRIVER_ARRIVED'
+  );
+  assert.equal(llegada.status, 200);
+  assert.equal((await llegada.json()).status, 'DRIVER_ARRIVED');
+  const iniciar = await cambiarEstadoRequest(
+    baseUrl,
+    creado.identificador,
+    token,
+    '8a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
     'IN_PROGRESS'
   );
   assert.equal(iniciar.status, 200);
@@ -731,7 +892,7 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
     baseUrl,
     creado.identificador,
     token,
-    '7a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    '8a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
     'IN_PROGRESS'
   );
   assert.equal(iniciarRepetido.status, 200);
@@ -741,7 +902,7 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
     baseUrl,
     creado.identificador,
     token,
-    '8a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
+    '9a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
     'COMPLETED',
     { distanceKm: 0, durationMinutes: 0 }
   );
@@ -886,7 +1047,9 @@ test('el contrato recupera el estimado y el pago de viajes históricos sin tarif
     idCorrelacion: correlationId
   });
   const viaje = await modulo.repositorio.buscarPorId(creado.identificador);
-  viaje.despachar().asignar(conductorId).llegarAlOrigen(conductorId)
+  viaje.despachar().asignar(conductorId)
+    .marcarEnCamino(conductorId)
+    .llegarAlOrigen(conductorId)
     .iniciarEnCurso(conductorId).finalizar(conductorId);
   viaje.montoEstimado = null;
   viaje.montoFinal = null;
@@ -1113,7 +1276,9 @@ test('SSE autoriza pasajero y conductor, actualiza y reconecta con una instantá
   assert.equal(inicial.data.status, 'ASSIGNED');
   assert.equal(inicial.data.location.latitude, -34.602);
 
-  viaje.iniciarEnCurso(conductorId);
+  viaje.marcarEnCamino(conductorId)
+    .llegarAlOrigen(conductorId)
+    .iniciarEnCurso(conductorId);
   await modulo.repositorio.guardar(viaje);
   await repositorioFlota.guardarUbicacion({
     conductorId,

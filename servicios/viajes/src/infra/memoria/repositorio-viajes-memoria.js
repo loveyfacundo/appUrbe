@@ -13,6 +13,20 @@ const {
   bloqueoEstaActivo
 } = require('../../dominio/politica-cancelaciones');
 
+function convertirPenalidad(viaje) {
+  const cancelacion = viaje.cancelacion;
+  return {
+    tripId: viaje.identificador,
+    amount: cancelacion.penalidadArs,
+    currency: cancelacion.moneda || 'ARS',
+    reason: cancelacion.motivo,
+    previousStatus: cancelacion.estadoAnterior,
+    status: cancelacion.penalidadPagada ? 'PAID' : 'PENDING',
+    createdAt: cancelacion.ocurridoEn,
+    paidAt: cancelacion.penalidadPagadaEn || null
+  };
+}
+
 class RepositorioViajesMemoria extends RepositorioViajes {
   constructor({
     politicaCancelaciones = crearPoliticaCancelacionesDesdeEntorno(),
@@ -133,6 +147,8 @@ class RepositorioViajesMemoria extends RepositorioViajes {
       actorId,
       estadoAnterior: decision.estadoAnterior,
       penalidadArs: decision.penalidadArs,
+      penalidadPagada: false,
+      penalidadPagadaEn: null,
       moneda: 'ARS',
       motivo,
       ocurridoEn: viaje.actualizadoEn
@@ -146,12 +162,41 @@ class RepositorioViajesMemoria extends RepositorioViajes {
     return viaje;
   }
 
+  async listarPenalidadesPasajero(pasajeroId) {
+    return [...this.viajes.values()]
+      .filter((viaje) =>
+        viaje.pasajeroId === pasajeroId &&
+        viaje.estado === ESTADOS.CANCELADO_PASAJERO &&
+        viaje.cancelacion?.penalidadArs > 0
+      )
+      .map(convertirPenalidad)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  async pagarPenalidad({ identificadorViaje, pasajeroId }) {
+    const viaje = this.viajes.get(identificadorViaje);
+    if (!viaje ||
+        viaje.pasajeroId !== pasajeroId ||
+        viaje.estado !== ESTADOS.CANCELADO_PASAJERO ||
+        !viaje.cancelacion ||
+        viaje.cancelacion?.penalidadArs <= 0) {
+      throw new RecursoNoEncontrado();
+    }
+
+    if (!viaje.cancelacion.penalidadPagada) {
+      viaje.cancelacion.penalidadPagada = true;
+      viaje.cancelacion.penalidadPagadaEn = new Date().toISOString();
+    }
+    return convertirPenalidad(viaje);
+  }
+
   async actualizarEstadoOperativo({ identificadorViaje, actorId, estado, montoFinal, moneda }) {
     const viaje = await this.buscarPorId(identificadorViaje);
     if (!viaje) throw new RecursoNoEncontrado();
     if (viaje.conductorId !== actorId) {
       throw new OperacionNoPermitida('Solo el conductor asignado puede actualizar el estado');
     }
+    if (estado === ESTADOS.EN_CAMINO) viaje.marcarEnCamino(actorId);
     if (estado === ESTADOS.EN_ORIGEN) viaje.llegarAlOrigen(actorId);
     if (estado === ESTADOS.EN_CURSO) viaje.iniciarEnCurso(actorId);
     if (estado === ESTADOS.FINALIZADO) {
@@ -178,7 +223,7 @@ class RepositorioViajesMemoria extends RepositorioViajes {
 
   async buscarEnCurso() {
     return [...this.viajes.values()].filter((viaje) =>
-      [ESTADOS.ASIGNADO, ESTADOS.EN_ORIGEN, ESTADOS.EN_CURSO].includes(viaje.estado)
+      [ESTADOS.ASIGNADO, ESTADOS.EN_CAMINO, ESTADOS.EN_ORIGEN, ESTADOS.EN_CURSO].includes(viaje.estado)
     );
   }
 }

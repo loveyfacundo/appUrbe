@@ -80,11 +80,15 @@ test('aplica migraciones ordenadas y registra cada archivo', async () => {
     '008-busqueda-geografica-privacidad.sql',
     '009-cancelaciones-penalidades.sql',
     '010-ofertas-asignacion-persistentes.sql',
-    '011-metricas-estimadas-viaje.sql'
+    '011-metricas-estimadas-viaje.sql',
+    '012-chofer-llego-origen.sql',
+    '013-pago-simulado-penalidades.sql',
+    '014-reinicio-intentos-cancelacion.sql'
   ]);
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_procesados')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_outbox')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS bloqueos_cancelacion')));
+  assert.ok(consultas.some(({ texto }) => texto.includes('ADD COLUMN IF NOT EXISTS intentos_reiniciados_en')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS ofertas_asignacion')));
   assert.ok(consultas.some(({ texto }) => texto.includes('pg_advisory_xact_lock')));
 });

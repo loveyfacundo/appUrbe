@@ -50,16 +50,17 @@ REQUESTED
   -> DISPATCHING
   -> ASSIGNED
   -> DRIVER_ARRIVING
+  -> DRIVER_ARRIVED
   -> IN_PROGRESS
   -> COMPLETED
 
-REQUESTED/DISPATCHING/ASSIGNED/DRIVER_ARRIVING
+REQUESTED/DISPATCHING/ASSIGNED/DRIVER_ARRIVING/DRIVER_ARRIVED
   -> CANCELLED_BY_PASSENGER
 
-ASSIGNED/DRIVER_ARRIVING/IN_PROGRESS
+ASSIGNED/DRIVER_ARRIVING/DRIVER_ARRIVED/IN_PROGRESS
   -> CANCELLED_BY_DRIVER
 
-REQUESTED/DISPATCHING/ASSIGNED/DRIVER_ARRIVING/IN_PROGRESS
+REQUESTED/DISPATCHING/ASSIGNED/DRIVER_ARRIVING/DRIVER_ARRIVED/IN_PROGRESS
   -> CANCELLED_BY_OPERATOR
 
 DISPATCHING -> NO_DRIVERS_AVAILABLE
@@ -99,9 +100,11 @@ Una cancelación conserva:
 - Penalidad calculada.
 - Momento de ocurrencia.
 
-Para el pasajero la penalidad actual es cero hasta que el viaje llega a
-`DRIVER_ARRIVING`. Desde ese estado se aplica la penalidad configurable
-`PENALIDAD_CANCELACION_LLEGADA_ARS`, por defecto 1000 ARS.
+Para el pasajero la penalidad actual es cero hasta que el chofer marca que llegó
+al origen (`DRIVER_ARRIVED`). Desde ese estado se aplica la penalidad
+configurable `PENALIDAD_CANCELACION_LLEGADA_ARS`, por defecto 1000 ARS.
+Las penalidades positivas guardan su estado de pago simulado y la fecha de
+registro en el evento de cancelación; esto no procesa un cargo real.
 
 Las cancelaciones de pasajero y chofer cuentan para el límite configurable.
 Las cancelaciones realizadas por operador no cuentan. Cuando se supera el

@@ -12,7 +12,6 @@ export default function TripMap({ trip }) {
   const mapInstanceRef = useRef(null);
   const markersRef = useRef([]);
   const driverMarkerRef = useRef(null);
-  const driverPositionFitRef = useRef(null);
   const routeCoordinatesRef = useRef([]);
   const latestLocationRef = useRef(trip?.location);
   latestLocationRef.current = trip?.location;
@@ -138,7 +137,7 @@ export default function TripMap({ trip }) {
     map.resize();
     map.fitBounds(tripBounds, { padding: 64, maxZoom: 16, duration: 0 });
 
-    const savedEstimate = !trip?.id && isValidRoadGeometry(trip?.routeGeometry);
+    const savedEstimate = isValidRoadGeometry(trip?.routeGeometry);
     const routeRequest = savedEstimate
       ? Promise.resolve(trip.routeGeometry)
       : fetchRoadGeometry(
@@ -170,7 +169,6 @@ export default function TripMap({ trip }) {
       const latestLocation = latestLocationRef.current;
       if (trip?.id && hasCoordinates(latestLocation)) {
         routeBounds.extend([toCoordinate(latestLocation.longitude), toCoordinate(latestLocation.latitude)]);
-        driverPositionFitRef.current = trip.id;
       }
       map.resize();
       map.fitBounds(routeBounds, { padding: 64, maxZoom: 16, duration: 0 });
@@ -181,30 +179,6 @@ export default function TripMap({ trip }) {
 
     return () => controller.abort();
   }, [mapReady, originLatitude, originLongitude, destinationLatitude, destinationLongitude, trip?.id]);
-
-  useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!map || !mapReady || !trip?.id ||
-        driverPositionFitRef.current === trip.id ||
-        !hasCoordinates(trip.location)) return;
-    const bounds = new LngLatBounds();
-    bounds.extend([originLongitude, originLatitude]);
-    bounds.extend([destinationLongitude, destinationLatitude]);
-    routeCoordinatesRef.current.forEach((coordinate) => bounds.extend(coordinate));
-    bounds.extend([toCoordinate(trip.location.longitude), toCoordinate(trip.location.latitude)]);
-    map.resize();
-    map.fitBounds(bounds, { padding: 64, maxZoom: 16, duration: 0 });
-    driverPositionFitRef.current = trip.id;
-  }, [
-    mapReady,
-    trip?.id,
-    trip?.location?.latitude,
-    trip?.location?.longitude,
-    originLatitude,
-    originLongitude,
-    destinationLatitude,
-    destinationLongitude
-  ]);
 
   return <div className="maplibre-map-wrapper">
     <div ref={mapContainerRef} className="maplibre-map" />

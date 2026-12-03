@@ -21,7 +21,11 @@ function crearViaje() {
 
 test('aplica las transiciones válidas del viaje', () => {
   const viaje = crearViaje();
-  viaje.asignar(ids.conductor).iniciar(ids.conductor).completar(ids.conductor);
+  viaje.asignar(ids.conductor)
+    .marcarEnCamino(ids.conductor)
+    .llegarAlOrigen(ids.conductor)
+    .iniciar()
+    .completar(ids.conductor);
   assert.equal(viaje.estado, ESTADOS.COMPLETADO);
 });
 
@@ -30,7 +34,8 @@ test('rechaza iniciar sin conductor asignado y transiciones fuera de orden', () 
   assert.throws(() => viaje.iniciar(ids.conductor), ConflictoDeEstado);
   viaje.asignar(ids.conductor);
   assert.throws(() => viaje.completar(ids.conductor), ConflictoDeEstado);
-  viaje.iniciar(ids.conductor);
+  assert.throws(() => viaje.iniciar(), ConflictoDeEstado);
+  viaje.marcarEnCamino(ids.conductor).llegarAlOrigen(ids.conductor).iniciar();
   assert.throws(() => viaje.cancelar(), ConflictoDeEstado);
 });
 
@@ -45,7 +50,9 @@ test('valida coordenadas y direcciones según el contrato', () => {
 
 test('aplica el ciclo operativo requerido y exige al conductor asignado', () => {
   const viaje = crearViaje();
-  viaje.despachar().asignar(ids.conductor).llegarAlOrigen(ids.conductor);
+  viaje.despachar().asignar(ids.conductor)
+    .marcarEnCamino(ids.conductor)
+    .llegarAlOrigen(ids.conductor);
   assert.equal(viaje.estado, ESTADOS.EN_ORIGEN);
   assert.throws(() => viaje.iniciarEnCurso(ids.pasajero), ConflictoDeEstado);
   viaje.iniciarEnCurso(ids.conductor).finalizar(ids.conductor);

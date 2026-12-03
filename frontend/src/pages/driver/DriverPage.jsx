@@ -3,6 +3,7 @@ import DriverAccountSection from '../../components/driver/DriverAccountSection.j
 import DriverAvailabilityBanner from '../../components/driver/DriverAvailabilityBanner.jsx';
 import DriverOfferNotification from '../../components/driver/DriverOfferNotification.jsx';
 import DriverTripSection from '../../components/driver/DriverTripSection.jsx';
+import CancellationPanel from '../../components/trips/CancellationPanel.jsx';
 import { request } from '../../services/api.js';
 import {
   accumulateTripLocation,
@@ -13,7 +14,19 @@ import {
 import { fetchRoadGeometry } from '../../utils/routing.js';
 import { statusLabel } from '../../utils/trips.js';
 
-export default function DriverPage({ session, notify, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus, isHome = true }) {
+export default function DriverPage({
+  session,
+  notify,
+  driverStatus,
+  setDriverStatus,
+  driverTrip,
+  setDriverTrip,
+  loadDriverStatus,
+  cancellationPolicy,
+  cancellationPolicyError,
+  onTripCancelled,
+  isHome = true
+}) {
   const [busy, setBusy] = useState(false);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const [availabilityLocationBusy, setAvailabilityLocationBusy] = useState(false);
@@ -37,7 +50,7 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   const activeTripOriginLongitude = driverTrip?.origin?.longitude;
   const activeTripDestinationLatitude = driverTrip?.destination?.latitude;
   const activeTripDestinationLongitude = driverTrip?.destination?.longitude;
-  const hasActiveTrip = Boolean(driverTrip && ['ASSIGNED', 'DRIVER_ARRIVING', 'IN_PROGRESS'].includes(driverTrip.status));
+  const hasActiveTrip = Boolean(driverTrip && ['ASSIGNED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED', 'IN_PROGRESS'].includes(driverTrip.status));
 
   useEffect(() => () => {
     availabilityLocationRequestId.current += 1;
@@ -306,7 +319,7 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   }, [driverTrip]);
 
   useEffect(() => {
-    if (driverTrip && ['ASSIGNED', 'DRIVER_ARRIVING', 'IN_PROGRESS'].includes(driverTrip.status)) return undefined;
+    if (driverTrip && ['ASSIGNED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED', 'IN_PROGRESS'].includes(driverTrip.status)) return undefined;
     let active = true;
     let loading = false;
     const refresh = async () => {
@@ -316,7 +329,7 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
         const current = await request('/api/v1/viajes/ofertas/actual', { token: session.accessToken });
         if (!active) return;
         pollError.current = null;
-        if (current.trip && ['ASSIGNED', 'DRIVER_ARRIVING', 'IN_PROGRESS'].includes(current.trip.status)) {
+        if (current.trip && ['ASSIGNED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED', 'IN_PROGRESS'].includes(current.trip.status)) {
           setDriverTrip(current.trip);
           setOffer(null);
         } else {
@@ -438,7 +451,12 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
   };
 
   const advance = async () => {
-    const next = ({ ASSIGNED: 'DRIVER_ARRIVING', DRIVER_ARRIVING: 'IN_PROGRESS', IN_PROGRESS: 'COMPLETED' })[driverTrip?.status];
+    const next = ({
+      ASSIGNED: 'DRIVER_ARRIVING',
+      DRIVER_ARRIVING: 'DRIVER_ARRIVED',
+      DRIVER_ARRIVED: 'IN_PROGRESS',
+      IN_PROGRESS: 'COMPLETED'
+    })[driverTrip?.status];
     if (!next) return;
     const measurements = next === 'COMPLETED'
       ? getTripMeasurements(tripMetricsRef.current, driverTrip.id)
@@ -553,6 +571,11 @@ export default function DriverPage({ session, notify, driverStatus, setDriverSta
       onStartGps={startGps}
       offerStatusTitle={offerStatusTitle}
       offerStatusMessage={offerStatusMessage}
+      session={session}
+      notify={notify}
+      cancellationPolicy={cancellationPolicy}
+      cancellationPolicyError={cancellationPolicyError}
+      onTripCancelled={onTripCancelled}
       />
     </div>
   </>;

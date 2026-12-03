@@ -6,8 +6,9 @@ import { ACTIVE_TRIP_KEY } from '../../config/storage.js';
 import AdminPage from '../admin/AdminPage.jsx';
 import DriverPage from '../driver/DriverPage.jsx';
 import HistoryPage from '../history/HistoryPage.jsx';
+import PenaltiesPage from '../PenaltiesPage.jsx';
 import PassengerPage from '../passenger/PassengerPage.jsx';
-import { TERMINAL_STATUSES } from '../../utils/trips.js';
+import { money, TERMINAL_STATUSES } from '../../utils/trips.js';
 
 function AppShell({ session, notify, logout, theme, onThemeToggle }) {
   const [section, setSection] = useState('overview');
@@ -16,6 +17,9 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
   const [driverTrip, setDriverTrip] = useState(null);
   const [driverStatus, setDriverStatus] = useState(null);
   const [history, setHistory] = useState([]);
+  const [selectedHistoryTrip, setSelectedHistoryTrip] = useState(null);
+  const [cancellationPolicy, setCancellationPolicy] = useState(null);
+  const [cancellationPolicyError, setCancellationPolicyError] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [streamOnline, setStreamOnline] = useState(false);
   const [locationMode, setLocationMode] = useState('');
@@ -63,6 +67,23 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
       });
     return () => { active = false; };
   }, [role, session.accessToken, session.user.id, notify]);
+
+  useEffect(() => {
+    if (!['pasajero', 'chofer'].includes(role)) return undefined;
+    let active = true;
+    setCancellationPolicyError(false);
+    request('/api/v1/viajes/politica-cancelaciones', { token: session.accessToken })
+      .then((policy) => {
+        if (active) setCancellationPolicy(policy);
+      })
+      .catch((error) => {
+        if (active) {
+          setCancellationPolicyError(true);
+          notify(error.message, 'error');
+        }
+      });
+    return () => { active = false; };
+  }, [role, session.accessToken, notify]);
 
   useEffect(() => {
     if (!['pasajero', 'chofer', 'conductor'].includes(role) ||
@@ -134,11 +155,13 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
   const nav = useMemo(() => {
     const items = [{ id: 'overview', icon: 'home', label: role === 'chofer' ? 'Mi actividad' : 'Inicio' }];
     if (role === 'pasajero' || role === 'chofer') items.push({ id: 'history', icon: 'history', label: 'Mis viajes' });
+    if (role === 'pasajero') items.push({ id: 'penalties', icon: 'wallet', label: 'Penalidades' });
     if (role === 'administrador') items.push({ id: 'admin', icon: 'settings', label: 'Administración' });
     return items;
   }, [role]);
 
   function navigate(next) {
+    if (next !== 'history') setSelectedHistoryTrip(null);
     setSection(next);
   }
 
@@ -151,12 +174,9 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
   async function loadTrip(id) {
     try {
       const result = await request(`/api/v1/viajes/${encodeURIComponent(id)}`, { token: session.accessToken });
-      setTrip(result);
-      const terminal = TERMINAL_STATUSES.has(result.status);
-      setTripId(terminal ? '' : result.id);
-      if (terminal) sessionStorage.removeItem(ACTIVE_TRIP_KEY);
-      else sessionStorage.setItem(ACTIVE_TRIP_KEY, result.id);
-      setSection('overview');
+      setSelectedHistoryTrip(result);
+      setSection('history');
+      await loadHistory();
       notify('Viaje cargado.');
     } catch (error) {
       notify(error.message, 'error');
@@ -172,6 +192,26 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
     }
   }
 
+  function handleTripCancelled(cancelledTrip) {
+    setSelectedHistoryTrip(cancelledTrip);
+    setSection('history');
+    setTrip(null);
+    setTripId('');
+    setDriverTrip(null);
+    setQuote(null);
+    setStreamOnline(false);
+    sessionStorage.removeItem(ACTIVE_TRIP_KEY);
+    loadHistory();
+    const cancellation = cancelledTrip.cancellation;
+    if (!cancellation || !Number.isFinite(cancellation.penaltyAmount)) {
+      notify('El viaje se canceló, pero el servidor no devolvió el importe de la penalidad.', 'error');
+    } else {
+      notify(cancellation.penaltyAmount > 0
+        ? `Viaje cancelado. Penalidad aplicada: ${money(cancellation.penaltyAmount, cancellation.currency)}.`
+        : 'Viaje cancelado. No se aplicó penalidad económica.');
+    }
+  }
+
   async function loadDriverStatus() {
     try {
       const result = await request(`/api/v1/conductores/${encodeURIComponent(session.user.id)}/habilitacion`, { token: session.accessToken });
@@ -182,16 +222,31 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
     }
   }
 
-  const commonProps = { session, notify, trip, setTrip, setActiveTrip, loadTrip, quote, setQuote };
+  const commonProps = {
+    session,
+    notify,
+    trip,
+    setTrip,
+    setActiveTrip,
+    loadTrip,
+    quote,
+    setQuote,
+    cancellationPolicy,
+    cancellationPolicyError,
+    onTripCancelled: handleTripCancelled
+  };
   const driverProps = { ...commonProps, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus };
   let page;
-  if (section === 'history') page = <HistoryPage {...{ session, history, loadHistory, loadTrip }} />;
+  if (section === 'history') page = <HistoryPage {...{ session, history, loadHistory, loadTrip, selectedTrip: selectedHistoryTrip, onCloseSelectedTrip: () => setSelectedHistoryTrip(null) }} />;
+  else if (section === 'penalties' && role === 'pasajero') page = <PenaltiesPage session={session} notify={notify} />;
   else if (role === 'chofer') page = <DriverPage {...driverProps} />;
   else if (section === 'admin' || role === 'administrador') page = <AdminPage {...commonProps} />;
   else page = <PassengerPage {...commonProps} />;
 
   const title = section === 'history'
     ? ['TU ACTIVIDAD', 'Mis viajes', 'Todos tus recorridos, en un solo lugar.']
+    : section === 'penalties' && role === 'pasajero'
+      ? ['TU CUENTA', 'Penalidades', 'Consultá y registrá el pago simulado de tus penalidades.']
     : role === 'chofer'
       ? ['ESPACIO DEL CHOFER', 'Tu próxima oportunidad.', 'Prepará tu cuenta y recibí ofertas de viaje automáticamente.']
       : role === 'administrador'
@@ -247,6 +302,10 @@ function SectionIcon({ name }) {
     {name === 'history' && <>
       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
       <path d="M3 3v5h5m4-1v5l3 2" />
+    </>}
+    {name === 'wallet' && <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M3 9h18m-5 5h2" />
     </>}
     {name === 'settings' && <>
       <circle cx="12" cy="12" r="3" />

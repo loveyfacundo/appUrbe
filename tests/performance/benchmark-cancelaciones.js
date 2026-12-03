@@ -116,7 +116,7 @@ function crearDatos(ids, estado) {
 }
 
 async function sembrar(pool, escenario) {
-  const estado = 'DRIVER_ARRIVING';
+  const estado = 'DRIVER_ARRIVED';
   const ids = Array.from({ length: CONCURRENCIA }, () => ({
     viajeId: crypto.randomUUID(),
     pasajeroId: crypto.randomUUID(),
@@ -127,7 +127,7 @@ async function sembrar(pool, escenario) {
   return ids;
 }
 
-async function pedirOperacion({ baseUrl, viaje, tipo, escenario }) {
+async function pedirOperacion({ baseUrl, viaje, tipo }) {
   const inicio = process.hrtime.bigint();
   const cancelar = tipo === 'cancelar';
   const ruta = cancelar ? '/cancel' : '/transition';
@@ -153,7 +153,7 @@ async function pedirOperacion({ baseUrl, viaje, tipo, escenario }) {
   throw new Error(`HTTP ${respuesta.status} ${ruta}: ${texto.slice(0, 300)}`);
 }
 
-async function validarLote(pool, ids, variante, escenario) {
+async function validarLote(pool, ids, variante) {
   const idsViajes = ids.map((fila) => fila.viajeId);
   const resultado = await pool.query(
     `SELECT v.id, v.estado,
@@ -170,17 +170,13 @@ async function validarLote(pool, ids, variante, escenario) {
   );
   let inconsistencias = 0;
   for (const fila of resultado.rows) {
-    const estadoFinalValido = escenario === 'llegada'
-      ? ['CANCELLED_BY_PASSENGER', 'DRIVER_ARRIVING'].includes(fila.estado)
-      : ['CANCELLED_BY_PASSENGER', 'IN_PROGRESS'].includes(fila.estado);
-    const penalidadEsperada = escenario === 'llegada' && fila.estado_previo_cancelacion === 'ASSIGNED'
-      ? 0
-      : PENA_ARS;
+    const estadoFinalValido = ['CANCELLED_BY_PASSENGER', 'IN_PROGRESS'].includes(fila.estado);
+    const penalidadEsperada = PENA_ARS;
     const historialValido = fila.cancelaciones <= 1 &&
       (fila.cancelaciones === 0 || fila.penalidad_cancelacion === penalidadEsperada);
     const ingenuaAceptoEstadosObsoletos = variante === 'ingenua' &&
       (fila.total_historial !== 2 || fila.estados_previos_distintos === 1 ||
-        (escenario === 'inicio' && fila.cancelaciones !== 1));
+        fila.cancelaciones !== 1);
     if (!estadoFinalValido || !historialValido || ingenuaAceptoEstadosObsoletos) inconsistencias += 1;
   }
   return inconsistencias;
@@ -200,13 +196,13 @@ async function medirVariante({ pool, connectionString, schema, variante, escenar
       const ids = await sembrar(pool, escenario);
       const resultados = await Promise.all(ids.map(async (id) => {
         return Promise.all([
-          pedirOperacion({ baseUrl: servidor.url, viaje: id, tipo: 'cancelar', escenario }),
-          pedirOperacion({ baseUrl: servidor.url, viaje: id, tipo: 'transicionar', escenario })
+          pedirOperacion({ baseUrl: servidor.url, viaje: id, tipo: 'cancelar' }),
+          pedirOperacion({ baseUrl: servidor.url, viaje: id, tipo: 'transicionar' })
         ]);
       }));
       for (const pareja of resultados) latencias.push(...pareja.map((r) => r.latenciaMs));
       solicitudes += resultados.length * 2;
-      carrerasInvalidas += await validarLote(pool, ids, variante, escenario);
+      carrerasInvalidas += await validarLote(pool, ids, variante);
       lote += 1;
     }
     const duracionSegundos = (Date.now() - inicio) / 1000;

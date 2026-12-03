@@ -94,6 +94,7 @@ class RepositorioViajesIngenuo extends RepositorioViajesPostgres {
     if (!viaje) throw new Error('No existe el viaje de benchmark');
     const anterior = viaje.estado;
     await esperarAmbosLectores(identificadorViaje);
+    if (estado === ESTADOS.EN_CAMINO) viaje.marcarEnCamino(actorId);
     if (estado === ESTADOS.EN_ORIGEN) viaje.llegarAlOrigen(actorId);
     if (estado === ESTADOS.EN_CURSO) viaje.iniciarEnCurso(actorId);
     await this.pool.query(

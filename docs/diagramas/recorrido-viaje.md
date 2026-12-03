@@ -75,6 +75,7 @@ configurados y documentados; no se fijan en este diagrama.
 | `DISPATCHING` | Se están ofreciendo viajes a conductores disponibles. |
 | `ASSIGNED` | Un conductor aceptó dentro del tiempo permitido. |
 | `DRIVER_ARRIVING` | El conductor está llegando al punto de encuentro. |
+| `DRIVER_ARRIVED` | El conductor marcó que llegó al punto de encuentro. |
 | `IN_PROGRESS` | El viaje está en curso. |
 | `COMPLETED` | El viaje terminó. |
 | `NO_DRIVERS_AVAILABLE` | Se agotaron los candidatos sin encontrar conductor. |
@@ -83,7 +84,7 @@ configurados y documentados; no se fijan en este diagrama.
 Recorrido normal:
 
 ```text
-REQUESTED → DISPATCHING → ASSIGNED → DRIVER_ARRIVING → IN_PROGRESS → COMPLETED
+REQUESTED → DISPATCHING → ASSIGNED → DRIVER_ARRIVING → DRIVER_ARRIVED → IN_PROGRESS → COMPLETED
                                   ↘ NO_DRIVERS_AVAILABLE
 ```
 

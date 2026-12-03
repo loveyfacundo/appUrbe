@@ -39,8 +39,10 @@ Campos no declarados, tipos inválidos y formatos incorrectos se rechazan.
 |---|---|---|---|
 | POST | `/api/v1/tarifas/estimacion` | Usuario autenticado | `200` estimación |
 
-La estimación recibe origen y destino. El precio se calcula siempre en el
-servidor.
+La estimación recibe origen y destino. El servidor calcula el precio con la
+distancia y duración de una ruta vial y devuelve `quoteId`, `distanceKm`,
+`estimatedMinutes` y `routeGeometry`, además del monto y su vencimiento. El
+servicio de rutas se configura con `ROUTING_API_URL`.
 
 ## Choferes y flota
 
@@ -88,9 +90,14 @@ Ejemplo de solicitud:
     "longitude": -58.976,
     "address": "Destino"
   },
-  "scheduledAt": null
+  "scheduledAt": null,
+  "quoteId": "7d9f9e3e-4d4d-4c64-bc37-32f3d9b1ce4a"
 }
 ```
+
+Se puede incluir el `quoteId` devuelto por la estimación para confirmar el
+mismo recorrido, distancia y tarifa. La cotización vence a los 5 minutos y
+solo se acepta una vez.
 
 Al crear un viaje inmediato, el servidor busca choferes con ubicación vigente
 dentro de un radio de 5 km del origen, ordenados por distancia mediante PostGIS.

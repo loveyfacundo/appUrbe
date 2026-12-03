@@ -2,10 +2,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
-const { crearComposicionServidor, crearModuloViajes } = require('../src/composicion');
+const {
+  crearComposicionServidor: crearComposicionServidorBase,
+  crearModuloViajes: crearModuloViajesBase
+} = require('../src/composicion');
 const { crearServidor } = require('../src/servidor');
 const { GestorOfertas } = require('../../asignacion/src/gestionar-ofertas');
 const { RepositorioOfertasMemoria } = require('../../asignacion/src/repositorio-ofertas-memoria');
+const { crearCotizadorDePrueba } = require('../../tarifas/tests/cotizador-prueba');
 
 const SECRET = 'clave-de-prueba-de-al-menos-32-caracteres';
 const pasajeroId = '5a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
@@ -19,6 +23,22 @@ const ubicaciones = {
 
 const { crearTokenParaTest } = require('./test-jwt');
 const { RepositorioFlotaMemoria } = require('../../conductores/src/repositorio-flota');
+
+function crearModuloViajes(dependencias = {}) {
+  return crearModuloViajesBase({
+    ...dependencias,
+    cotizador: dependencias.cotizador || crearCotizadorDePrueba()
+  });
+}
+
+function crearComposicionServidor(dependencias = {}) {
+  return crearComposicionServidorBase({
+    ...dependencias,
+    cotizador: dependencias.cotizador ||
+      dependencias.modulo?.cotizador ||
+      crearCotizadorDePrueba()
+  });
+}
 
 function crearToken(sub, extra = {}) {
   return crearTokenParaTest(sub, extra, SECRET);
@@ -133,7 +153,6 @@ function crearLectorSse(cuerpo) {
 }
 
 test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const driverId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const repositorioFlota = crearFlotaDisponible(driverId);
@@ -151,13 +170,6 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
     verificadorPostgres: { verificar: async () => {} }
   });
   const baseUrl = await iniciarApp(t, { composicion });
-  const crear = await crearViajeRequest(baseUrl);
-  assert.equal(crear.status, 201);
-  assert.equal(crear.headers.get('x-correlation-id'), correlationId);
-  const viaje = await crear.json();
-  assert.equal(viaje.passengerId, pasajeroId);
-  assert.equal(viaje.status, 'DISPATCHING');
-  assert.equal(viaje.origin.latitude, ubicaciones.origin.latitude);
   const estimacion = await fetch(`${baseUrl}/api/v1/tarifas/estimacion`, {
     method: 'POST',
     headers: headers(),
@@ -165,10 +177,21 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
   });
   assert.equal(estimacion.status, 200);
   const cotizacion = await estimacion.json();
+  const solicitud = { ...ubicaciones, quoteId: cotizacion.quoteId };
+  const crear = await crearViajeRequest(baseUrl, { body: JSON.stringify(solicitud) });
+  assert.equal(crear.status, 201);
+  assert.equal(crear.headers.get('x-correlation-id'), correlationId);
+  const viaje = await crear.json();
+  assert.equal(viaje.passengerId, pasajeroId);
+  assert.equal(viaje.status, 'DISPATCHING');
+  assert.equal(viaje.origin.latitude, ubicaciones.origin.latitude);
   assert.equal(viaje.estimatedAmount, cotizacion.amount);
   assert.equal(viaje.currency, cotizacion.currency);
+  assert.equal(viaje.distanceKm, cotizacion.distanceKm);
+  assert.equal(viaje.estimatedMinutes, cotizacion.estimatedMinutes);
+  assert.deepEqual(viaje.routeGeometry, cotizacion.routeGeometry);
 
-  const reintento = await crearViajeRequest(baseUrl);
+  const reintento = await crearViajeRequest(baseUrl, { body: JSON.stringify(solicitud) });
   assert.equal(reintento.status, 201);
   assert.deepEqual(await reintento.json(), viaje);
 
@@ -196,7 +219,6 @@ test('HTTP crea, consulta y cancela viajes según el contrato', async (t) => {
 });
 
 test('HTTP despacha por proximidad y permite consultar, rechazar y aceptar ofertas', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const conductores = [
     '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765',
@@ -307,7 +329,6 @@ test('HTTP despacha por proximidad y permite consultar, rechazar y aceptar ofert
 });
 
 test('HTTP vence una oferta y la entrega al siguiente conductor', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   let ahora = 1000;
   const repositorioOfertas = new RepositorioOfertasMemoria({ reloj: () => ahora });
   const callbacks = [];
@@ -371,7 +392,6 @@ test('HTTP vence una oferta y la entrega al siguiente conductor', async (t) => {
 });
 
 test('HTTP marca sin conductor si no hay ubicaciones cercanas vigentes', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const composicion = crearComposicionServidor({
     modulo: crearModuloViajes(),
     secret: SECRET,
@@ -390,7 +410,6 @@ test('HTTP marca sin conductor si no hay ubicaciones cercanas vigentes', async (
 });
 
 test('HTTP no ofrece anticipadamente un viaje programado para el futuro', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   let busquedaRealizada = false;
   const composicion = crearComposicionServidor({
     modulo: crearModuloViajes(),
@@ -417,7 +436,6 @@ test('HTTP no ofrece anticipadamente un viaje programado para el futuro', async 
 });
 
 test('HTTP permite despachar, seguir y cancelar como pasajero un viaje asignado', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const repositorioFlota = crearFlotaDisponible(conductorId);
@@ -654,7 +672,6 @@ test('readiness check devuelve 503 si PostgreSQL no está disponible', async (t)
 });
 
 test('readiness informa qué dependencia auxiliar no está disponible', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   modulo.verificar = async () => {
     const error = new Error('RabbitMQ caído');
@@ -671,7 +688,6 @@ test('readiness informa qué dependencia auxiliar no está disponible', async (t
 });
 
 test('HTTP permite al conductor asignado avanzar el estado operativo', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const creado = await modulo.casosUso.solicitar.ejecutar({
@@ -852,8 +868,6 @@ test('la oferta muestra el nombre del pasajero y el pasajero recibe chofer y veh
 });
 
 test('el contrato recupera el estimado y el pago de viajes históricos sin tarifas guardadas', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
-  const { CotizarViaje } = require('../../tarifas/src/cotizar-viaje');
   const modulo = crearModuloViajes();
   const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
   const creado = await modulo.casosUso.solicitar.ejecutar({
@@ -891,7 +905,7 @@ test('el contrato recupera el estimado y el pago de viajes históricos sin tarif
   });
   assert.equal(respuesta.status, 200);
   const contrato = await respuesta.json();
-  const cotizacion = new CotizarViaje().ejecutar({
+  const cotizacion = await modulo.cotizador.ejecutar({
     origin: ubicaciones.origin,
     destination: ubicaciones.destination
   });
@@ -900,7 +914,6 @@ test('el contrato recupera el estimado y el pago de viajes históricos sin tarif
 });
 
 test('HTTP permite que solo un conductor acepte el viaje y deduplica el reintento', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const creado = await modulo.casosUso.solicitar.ejecutar({
     pasajeroId,
@@ -959,7 +972,6 @@ test('HTTP permite que solo un conductor acepte el viaje y deduplica el reintent
 });
 
 test('HTTP protege ubicación y seguimiento del viaje por pasajero y conductor asignados', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const composicion = crearComposicionServidor({
     modulo,
@@ -1042,7 +1054,6 @@ test('HTTP protege ubicación y seguimiento del viaje por pasajero y conductor a
 });
 
 test('SSE autoriza pasajero y conductor, actualiza y reconecta con una instantánea actual', async (t) => {
-  const { crearModuloViajes } = require('../src/composicion');
   const modulo = crearModuloViajes();
   const composicion = crearComposicionServidor({
     modulo,

@@ -16,11 +16,19 @@ class SolicitarViaje {
     this.cotizador = cotizador;
   }
 
-  async ejecutar({ pasajeroId, origen, destino, fechaProgramada = null, claveIdempotencia, idCorrelacion }) {
+  async ejecutar({
+    pasajeroId,
+    origen,
+    destino,
+    fechaProgramada = null,
+    quoteId = null,
+    claveIdempotencia,
+    idCorrelacion
+  }) {
     validarClaveYCorrelacion(claveIdempotencia, idCorrelacion);
     const datos = { pasajeroId, origen, destino, fechaProgramada };
     const clave = `${pasajeroId}:${claveIdempotencia}`;
-    const huellaActual = JSON.stringify(datos);
+    const huellaActual = JSON.stringify({ ...datos, quoteId });
 
     const idempotente = await verificarIdempotencia(this.idempotencia, clave, huellaActual);
     if (idempotente.procesado) return idempotente.respuesta;
@@ -28,14 +36,20 @@ class SolicitarViaje {
       await this.repositorio.verificarSinBloqueoCancelaciones(pasajeroId);
     }
 
-    const cotizacion = this.cotizador.ejecutar({
+    const ubicaciones = {
       origin: { latitude: origen.latitud, longitude: origen.longitud },
       destination: { latitude: destino.latitud, longitude: destino.longitud }
-    });
+    };
+    const cotizacion = quoteId
+      ? this.cotizador.obtenerCotizacion(quoteId, ubicaciones)
+      : await this.cotizador.ejecutar(ubicaciones);
     const viaje = new Viaje({
       identificador: crypto.randomUUID(),
       ...datos,
       montoEstimado: cotizacion.amount,
+      distanciaEstimadaKm: cotizacion.distanceKm,
+      duracionEstimadaMinutos: cotizacion.estimatedMinutes,
+      routeGeometry: cotizacion.routeGeometry,
       moneda: cotizacion.currency
     });
     const evento = this.publicador.crearEvento('TripRequested', {
@@ -53,6 +67,12 @@ class SolicitarViaje {
       metadataIdempotenciaOutbox(this.repositorio, this.idempotencia, clave, huellaActual)
     );
 
+    const respuesta = {
+      ...viaje.toJSON(),
+      distanceKm: cotizacion.distanceKm,
+      estimatedMinutes: cotizacion.estimatedMinutes,
+      routeGeometry: cotizacion.routeGeometry
+    };
     return publicarYGuardar({
       repositorio: this.repositorio,
       publicador: this.publicador,
@@ -60,7 +80,7 @@ class SolicitarViaje {
       evento,
       clave,
       huella: huellaActual,
-      respuesta: viaje.toJSON()
+      respuesta
     });
   }
 }

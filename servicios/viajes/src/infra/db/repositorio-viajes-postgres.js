@@ -18,7 +18,7 @@ const {
   bloqueoEstaActivo
 } = require('../../dominio/politica-cancelaciones');
 
-const SQL_CAMPOS_VIAJE = 'id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en, monto_estimado, monto_final, moneda';
+const SQL_CAMPOS_VIAJE = 'id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en, monto_estimado, monto_final, distancia_estimada_km, duracion_estimada_minutos, ruta_estimada_geojson, moneda';
 
 const SQL_ASIGNAR_CONDUCTOR = `
   UPDATE viajes
@@ -152,6 +152,9 @@ function convertirFila(fila) {
     cancelacion: fila.cancelacion ?? null,
     montoEstimado: fila.monto_estimado == null ? null : Number(fila.monto_estimado),
     montoFinal: fila.monto_final == null ? null : Number(fila.monto_final),
+    distanciaEstimadaKm: fila.distancia_estimada_km == null ? null : Number(fila.distancia_estimada_km),
+    duracionEstimadaMinutos: fila.duracion_estimada_minutos == null ? null : Number(fila.duracion_estimada_minutos),
+    routeGeometry: fila.ruta_estimada_geojson ?? null,
     moneda: fila.moneda || 'ARS'
   });
 }
@@ -187,8 +190,8 @@ class RepositorioViajesPostgres extends RepositorioViajes {
       if (!anterior.rows[0]) verificarBloqueoActivo(filaLimite);
       await cliente.query(
         `INSERT INTO viajes
-          (id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en, monto_estimado, moneda)
-         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10, $11)
+          (id, pasajero_id, conductor_id, origen, destino, fecha_programada, estado, creado_en, actualizado_en, monto_estimado, distancia_estimada_km, duracion_estimada_minutos, ruta_estimada_geojson, moneda)
+         VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14)
          ON CONFLICT (id) DO UPDATE SET
           conductor_id = EXCLUDED.conductor_id,
           origen = EXCLUDED.origen,
@@ -196,6 +199,9 @@ class RepositorioViajesPostgres extends RepositorioViajes {
           fecha_programada = EXCLUDED.fecha_programada,
           estado = EXCLUDED.estado,
           monto_estimado = EXCLUDED.monto_estimado,
+          distancia_estimada_km = EXCLUDED.distancia_estimada_km,
+          duracion_estimada_minutos = EXCLUDED.duracion_estimada_minutos,
+          ruta_estimada_geojson = EXCLUDED.ruta_estimada_geojson,
           moneda = EXCLUDED.moneda,
           actualizado_en = EXCLUDED.actualizado_en`,
         [
@@ -209,6 +215,9 @@ class RepositorioViajesPostgres extends RepositorioViajes {
           viaje.creadoEn,
           viaje.actualizadoEn,
           viaje.montoEstimado,
+          viaje.distanciaEstimadaKm,
+          viaje.duracionEstimadaMinutos,
+          viaje.routeGeometry ? JSON.stringify(viaje.routeGeometry) : null,
           viaje.moneda
         ]
       );

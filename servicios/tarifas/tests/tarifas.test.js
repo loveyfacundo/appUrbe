@@ -23,17 +23,36 @@ test('rechaza una distancia real superior al máximo configurado', () => {
   );
 });
 
-test('cotización calcula distancia, vigencia y monto en el servidor', () => {
+test('cotización usa distancia, duración y geometría de la ruta vial del servidor', async () => {
   const fija = new Date('2026-11-19T18:00:00.000Z');
-  const cotizador = new CotizarViaje({ ahora: () => fija });
-  const cotizacion = cotizador.ejecutar({
-    origin: { latitude: -34.6037, longitude: -58.3816, address: 'Obelisco' },
-    destination: { latitude: -34.6158, longitude: -58.4333, address: 'Palermo' }
+  const origin = { latitude: -34.6037, longitude: -58.3816, address: 'Obelisco' };
+  const destination = { latitude: -34.6158, longitude: -58.4333, address: 'Palermo' };
+  const geometry = {
+    type: 'LineString',
+    coordinates: [[origin.longitude, origin.latitude], [destination.longitude, destination.latitude]]
+  };
+  const cotizador = new CotizarViaje({
+    ahora: () => fija,
+    ruteador: {
+      route: async () => ({ distanceKm: 10, durationMinutes: 20, geometry })
+    }
   });
+  const cotizacion = await cotizador.ejecutar({ origin, destination });
   assert.ok(cotizacion.quoteId);
-  assert.ok(cotizacion.amount > 500);
+  assert.equal(cotizacion.distanceKm, 10);
+  assert.equal(cotizacion.estimatedMinutes, 20);
+  assert.equal(cotizacion.amount, 3100);
+  assert.deepEqual(cotizacion.routeGeometry, geometry);
   assert.equal(cotizacion.currency, 'ARS');
   assert.equal(cotizacion.expiresAt, '2026-11-19T18:05:00.000Z');
+  assert.deepEqual(cotizador.obtenerCotizacion(cotizacion.quoteId, {
+    origin,
+    destination
+  }), cotizacion);
+  assert.throws(() => cotizador.obtenerCotizacion(cotizacion.quoteId, {
+    origin,
+    destination
+  }), /venció o ya fue utilizada/);
   assert.ok(haversineKm(
     { latitude: -34.6037, longitude: -58.3816 },
     { latitude: -34.6037, longitude: -58.3816 }

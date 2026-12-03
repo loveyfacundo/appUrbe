@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { crearModuloViajes } = require('../src/composicion');
+const { crearModuloViajes: crearModuloViajesBase } = require('../src/composicion');
+const { crearCotizadorDePrueba } = require('../../tarifas/tests/cotizador-prueba');
 const { ConflictoDeEstado, OperacionNoPermitida, RecursoNoEncontrado } = require('../src/dominio/errores/errores');
 const { PoliticaCancelaciones } = require('../src/dominio/politica-cancelaciones');
 const { Viaje, ESTADOS } = require('../src/dominio/entidades/viaje');
@@ -15,6 +16,13 @@ const base = {
   origen: { latitud: -34.6037, longitud: -58.3816, direccion: 'Obelisco, CABA' },
   destino: { latitud: -34.6158, longitud: -58.4333, direccion: 'Palermo, CABA' }
 };
+
+function crearModuloViajes(dependencias = {}) {
+  return crearModuloViajesBase({
+    ...dependencias,
+    cotizador: dependencias.cotizador || crearCotizadorDePrueba()
+  });
+}
 
 async function solicitar(modulo, claveIdempotencia = 'clave-1') {
   return modulo.casosUso.solicitar.ejecutar({
@@ -353,6 +361,7 @@ test('completar un viaje con la misma clave no duplica cobro ni eventos externos
 
   assert.deepEqual(finalizacionRepetida, finalizado);
   assert.equal(finalizado.estado, ESTADOS.FINALIZADO);
+  assert.equal(finalizado.montoFinal, 500);
   assert.equal(modulo.casosUso.actualizarEstado.cobroSimulado.cobros.size, 1);
   for (const evento of ['TripRequested', 'DriverAssigned', 'TripStarted', 'TripCompleted']) {
     assert.equal(
@@ -361,6 +370,45 @@ test('completar un viaje con la misma clave no duplica cobro ni eventos externos
       `${evento} debe publicarse una sola vez`
     );
   }
+});
+
+test('completar sin métricas GPS usa distancia y duración de la ruta estimada', async () => {
+  const modulo = crearModuloViajes({
+    cotizador: crearCotizadorDePrueba({ distanceKm: 10, durationMinutes: 20 })
+  });
+  const viaje = await solicitar(modulo, 'finalizacion-sin-gps');
+  const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const actor = { identificador: conductorId, roles: ['chofer'] };
+
+  await modulo.casosUso.aceptarAsignacion.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    claveIdempotencia: 'asignacion-sin-gps',
+    idCorrelacion
+  });
+  await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.EN_ORIGEN,
+    claveIdempotencia: 'llegada-sin-gps',
+    idCorrelacion
+  });
+  await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.EN_CURSO,
+    claveIdempotencia: 'inicio-sin-gps',
+    idCorrelacion
+  });
+  const finalizado = await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: viaje.identificador,
+    actor,
+    estado: ESTADOS.FINALIZADO,
+    claveIdempotencia: 'finalizacion-sin-gps',
+    idCorrelacion
+  });
+
+  assert.equal(finalizado.montoFinal, 3100);
 });
 
 test('un reintento completa el cobro persistente si el primer intento falla después de finalizar', {

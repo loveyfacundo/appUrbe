@@ -79,7 +79,8 @@ test('aplica migraciones ordenadas y registra cada archivo', async () => {
     '007-viajes-tarifas-pagos.sql',
     '008-busqueda-geografica-privacidad.sql',
     '009-cancelaciones-penalidades.sql',
-    '010-ofertas-asignacion-persistentes.sql'
+    '010-ofertas-asignacion-persistentes.sql',
+    '011-metricas-estimadas-viaje.sql'
   ]);
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_procesados')));
   assert.ok(consultas.some(({ texto }) => texto.includes('CREATE TABLE IF NOT EXISTS eventos_outbox')));

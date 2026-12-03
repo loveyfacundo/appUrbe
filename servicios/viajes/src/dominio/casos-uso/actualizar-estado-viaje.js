@@ -11,7 +11,8 @@ const {
   metadataIdempotenciaOutbox,
   publicarYGuardar
 } = require('./idempotencia-helper');
-const { calcularTarifa, haversineKm } = require('../../../../tarifas/src/calcular-tarifa');
+const { calcularTarifa } = require('../../../../tarifas/src/calcular-tarifa');
+const { CotizarViaje } = require('../../../../tarifas/src/cotizar-viaje');
 
 const ESTADOS_OPERATIVOS = new Set([
   ESTADOS.EN_ORIGEN,
@@ -37,12 +38,13 @@ function actualizarFechasEvento(evento, estado, viaje) {
 }
 
 class ActualizarEstadoViaje {
-  constructor({ repositorio, publicador, idempotencia, bloqueador, cobroSimulado }) {
+  constructor({ repositorio, publicador, idempotencia, bloqueador, cobroSimulado, cotizador = new CotizarViaje() }) {
     this.repositorio = repositorio;
     this.publicador = publicador;
     this.idempotencia = idempotencia;
     this.bloqueador = bloqueador;
     this.cobroSimulado = cobroSimulado;
+    this.cotizador = cotizador;
   }
 
   async ejecutar({
@@ -89,7 +91,7 @@ class ActualizarEstadoViaje {
       if (estado === ESTADOS.FINALIZADO) {
         const viajeAntesDeFinalizar = await this.repositorio.buscarPorId(identificadorViaje);
         if (!viajeAntesDeFinalizar) throw new RecursoNoEncontrado();
-        tarifaFinal = this._calcularTarifa({
+        tarifaFinal = await this._calcularTarifa({
           viaje: viajeAntesDeFinalizar,
           distanciaRealKm,
           tiempoRealMin
@@ -130,19 +132,25 @@ class ActualizarEstadoViaje {
     });
   }
 
-  _calcularTarifa({ viaje, distanciaRealKm, tiempoRealMin }) {
-    const distanciaKm = distanciaRealKm ?? haversineKm(
-      { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud },
-      { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud }
-    );
+  async _calcularTarifa({ viaje, distanciaRealKm, tiempoRealMin }) {
+    let distanciaKm = distanciaRealKm ?? viaje.distanciaEstimadaKm;
+    let tiempoMinutos = tiempoRealMin ?? viaje.duracionEstimadaMinutos;
+    if (distanciaKm == null || tiempoMinutos == null) {
+      const estimacion = await this.cotizador.ejecutar({
+        origin: { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud },
+        destination: { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud }
+      });
+      distanciaKm ??= estimacion.distanceKm;
+      tiempoMinutos ??= estimacion.estimatedMinutes;
+    }
     return calcularTarifa({
       distanciaKm,
-      tiempoMinutos: tiempoRealMin ?? 30
+      tiempoMinutos
     });
   }
 
   async _asegurarCobro({ viaje, clave, distanciaRealKm, tiempoRealMin, tarifa }) {
-    const importe = tarifa || this._calcularTarifa({
+    const importe = tarifa || await this._calcularTarifa({
       viaje,
       distanciaRealKm,
       tiempoRealMin

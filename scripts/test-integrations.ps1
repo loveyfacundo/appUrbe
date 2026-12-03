@@ -17,23 +17,26 @@ function Get-PublishedPort($service, $containerPort) {
   return $mapping.published
 }
 
-$postgresUser = [Uri]::EscapeDataString($composeConfig.services.postgres.environment.POSTGRES_USER)
+$postgresUserName = $composeConfig.services.postgres.environment.POSTGRES_USER
+$postgresUser = [Uri]::EscapeDataString($postgresUserName)
 $postgresPassword = [Uri]::EscapeDataString($composeConfig.services.postgres.environment.POSTGRES_PASSWORD)
 $postgresDatabase = [Uri]::EscapeDataString($composeConfig.services.postgres.environment.POSTGRES_DB)
+$postgresDatabaseName = $composeConfig.services.postgres.environment.POSTGRES_DB
+$testDatabase = 'appurbe_test'
 $rabbitUser = [Uri]::EscapeDataString($composeConfig.services.rabbitmq.environment.RABBITMQ_DEFAULT_USER)
 $rabbitPassword = [Uri]::EscapeDataString($composeConfig.services.rabbitmq.environment.RABBITMQ_DEFAULT_PASS)
 $postgresPort = Get-PublishedPort 'postgres' 5432
 $rabbitPort = Get-PublishedPort 'rabbitmq' 5672
 $redisPort = Get-PublishedPort 'redis' 6379
 
-$env:TEST_DATABASE_URL = "postgresql://${postgresUser}:${postgresPassword}@127.0.0.1:${postgresPort}/${postgresDatabase}"
+$env:TEST_DATABASE_URL = "postgresql://${postgresUser}:${postgresPassword}@127.0.0.1:${postgresPort}/${testDatabase}"
 $env:TEST_RABBITMQ_URL = "amqp://${rabbitUser}:${rabbitPassword}@127.0.0.1:${rabbitPort}"
 $env:TEST_REDIS_URL = "redis://127.0.0.1:${redisPort}"
 
 $infraestructuraLista = $false
 Write-Information 'Esperando a PostgreSQL, RabbitMQ y Redis...' -InformationAction Continue
 for ($i = 0; $i -lt 60; $i++) {
-  docker compose exec -T postgres pg_isready -U appurbe -d appurbe
+  docker compose exec -T postgres pg_isready -U $postgresUserName -d $postgresDatabaseName
   $postgresListo = $LASTEXITCODE -eq 0
 
   docker compose exec -T rabbitmq rabbitmq-diagnostics -q ping
@@ -52,6 +55,14 @@ for ($i = 0; $i -lt 60; $i++) {
 if (-not $infraestructuraLista) {
   Write-Error 'La infraestructura no estuvo lista en 60 segundos. Revisa Docker Desktop y docker compose logs.'
   exit 1
+}
+
+$baseDatosExiste = docker compose exec -T postgres psql -U $postgresUserName -d $postgresDatabaseName -tAc "SELECT 1 FROM pg_database WHERE datname = '$testDatabase'"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ([string]::IsNullOrWhiteSpace(($baseDatosExiste | Out-String).Trim())) {
+  Write-Information "Creando la base de pruebas aislada '$testDatabase'..." -InformationAction Continue
+  docker compose exec -T postgres createdb -U $postgresUserName -O $postgresUserName $testDatabase
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 Write-Information 'Ejecutando suite completa (unitarias e integración)...' -InformationAction Continue

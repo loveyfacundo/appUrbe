@@ -5,13 +5,13 @@ function crearRutasTarifas({ cotizador, autenticar, limitarOperaciones }) {
   const router = express.Router();
   router.use(autenticar);
   if (limitarOperaciones) router.use(limitarOperaciones);
-  router.post('/estimacion', (req, res) => {
+  router.post('/estimacion', async (req, res) => {
     validarSolicitudViaje({
       origin: req.body.origin,
       destination: req.body.destination,
       scheduledAt: req.body.scheduledAt ?? null
     });
-    const cotizacion = cotizador.ejecutar({
+    const cotizacion = await cotizador.ejecutar({
       origin: req.body.origin,
       destination: req.body.destination
     });

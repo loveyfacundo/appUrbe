@@ -147,6 +147,7 @@ function instanciarCasosUso({
   bloqueador,
   politicaCancelaciones,
   pool,
+  cotizador,
   cobroSimulado: cobroSimuladoInyectado
 }) {
   const cobroSimulado = cobroSimuladoInyectado || new CobroSimulado({
@@ -155,7 +156,7 @@ function instanciarCasosUso({
       : new RepositorioPagosMemoria()
   });
   return {
-    solicitar: new SolicitarViaje({ repositorio, idempotencia, publicador }),
+    solicitar: new SolicitarViaje({ repositorio, idempotencia, publicador, cotizador }),
     obtener: new ObtenerViaje({ repositorio }),
     cancelar: new CancelarViaje({
       repositorio,
@@ -169,7 +170,8 @@ function instanciarCasosUso({
       publicador,
       idempotencia,
       bloqueador,
-      cobroSimulado
+      cobroSimulado,
+      cotizador
     }),
     aceptarAsignacion: new AceptarAsignacion({
       repositorio,
@@ -183,6 +185,7 @@ function instanciarCasosUso({
 }
 
 function crearModuloViajes(dependencias = {}) {
+  const cotizador = dependencias.cotizador || new CotizarViaje();
   const politicaCancelaciones = dependencias.politicaCancelaciones ??
     crearPoliticaCancelacionesDesdeEntorno();
   const { pool, repositorio, idempotencia } = inicializarPersistencia(dependencias, politicaCancelaciones);
@@ -234,8 +237,10 @@ function crearModuloViajes(dependencias = {}) {
       bloqueador,
       politicaCancelaciones,
       pool,
+      cotizador,
       cobroSimulado: dependencias.cobroSimulado
-    })
+    }),
+    cotizador
   };
 }
 
@@ -254,7 +259,8 @@ function crearComposicionServidor({
   radioDespachoMetros = 5000,
   ...dependenciasModulo
 } = {}) {
-  const modulo = moduloInyectado || crearModuloViajes(dependenciasModulo);
+  const cotizador = cotizadorInyectado || moduloInyectado?.cotizador || new CotizarViaje();
+  const modulo = moduloInyectado || crearModuloViajes({ ...dependenciasModulo, cotizador });
   const repositorioFlota = repositorioFlotaInyectado || (modulo.pool
     ? new RepositorioFlotaPostgres({ pool: modulo.pool })
     : new RepositorioFlotaMemoria());
@@ -295,7 +301,7 @@ function crearComposicionServidor({
       secret,
       repositorio: repositorioIdentidad
     }),
-    cotizador: cotizadorInyectado || new CotizarViaje(),
+    cotizador,
     consultarSeguimiento: consultarSeguimientoInyectado || new ConsultarSeguimientoViaje({
       repositorioViajes: modulo.repositorio,
       repositorioUbicaciones: repositorioFlota

@@ -39,7 +39,14 @@ function aContratoBase(viaje) {
     updatedAt: viaje.actualizadoEn,
     estimatedAmount: viaje.montoEstimado ?? null,
     finalAmount: viaje.montoFinal ?? null,
-    currency: viaje.moneda || 'ARS'
+    currency: viaje.moneda || 'ARS',
+    ...(Number.isFinite(viaje.distanceKm ?? viaje.distanciaEstimadaKm)
+      ? { distanceKm: viaje.distanceKm ?? viaje.distanciaEstimadaKm }
+      : {}),
+    ...(Number.isFinite(viaje.estimatedMinutes ?? viaje.duracionEstimadaMinutos)
+      ? { estimatedMinutes: viaje.estimatedMinutes ?? viaje.duracionEstimadaMinutos }
+      : {}),
+    ...(viaje.routeGeometry ? { routeGeometry: viaje.routeGeometry } : {})
   };
   if (viaje.cancelacion) {
     contrato.cancellation = {
@@ -79,11 +86,14 @@ async function aContrato(viaje, {
       : null
   ]);
   if (viaje.montoEstimado == null) {
-    const estimacion = cotizador.ejecutar({
+    const estimacion = await cotizador.ejecutar({
       origin: { latitude: viaje.origen.latitud, longitude: viaje.origen.longitud },
       destination: { latitude: viaje.destino.latitud, longitude: viaje.destino.longitud }
     });
     contrato.estimatedAmount = estimacion.amount;
+    contrato.distanceKm = estimacion.distanceKm;
+    contrato.estimatedMinutes = estimacion.estimatedMinutes;
+    contrato.routeGeometry = estimacion.routeGeometry;
   }
   if (viaje.montoFinal == null && pago?.status === 'CAPTURED') {
     contrato.finalAmount = pago.amount;
@@ -184,6 +194,7 @@ function crearControladorViajes(casosUso, {
           direccion: req.body.destination.address
         },
         fechaProgramada: req.body.scheduledAt ?? null,
+        quoteId: req.body.quoteId ?? null,
         claveIdempotencia: req.get('idempotency-key'),
         idCorrelacion: req.idCorrelacion
       });

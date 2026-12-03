@@ -48,6 +48,13 @@ docker compose ps
 Invoke-WebRequest http://localhost:3000/health
 ```
 
+Para ejecutar la suite completa con PostgreSQL, RabbitMQ y Redis, y usar una
+base de pruebas aislada (`appurbe_test`):
+
+```powershell
+npm run test:integrations
+```
+
 La prueba concurrente usa una base PostgreSQL de prueba dedicada y aplica las
 migraciones automáticamente. Configurar `TEST_DATABASE_URL` para ejecutarla;
 sin esa variable la prueba queda omitida:

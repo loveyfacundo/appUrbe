@@ -7,6 +7,7 @@ const validarSolicitud = compilarEsquema({
   additionalProperties: false,
   required: ['origin', 'destination'],
   properties: {
+    quoteId: { type: 'string', format: 'uuid' },
     origin: { $ref: '#/$defs/location' },
     destination: { $ref: '#/$defs/location' },
     scheduledAt: {

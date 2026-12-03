@@ -60,6 +60,49 @@ async function guardarUsuario(pool, usuario) {
   );
 }
 
+async function limpiarEstadoDemo(pool, passengerId, driverId) {
+  const activos = await pool.query(
+    `SELECT id
+       FROM viajes
+      WHERE (pasajero_id = $1 OR conductor_id = $2)
+        AND estado NOT IN (
+          'COMPLETED',
+          'NO_DRIVERS_AVAILABLE',
+          'CANCELLED',
+          'CANCELLED_BY_PASSENGER',
+          'CANCELLED_BY_DRIVER',
+          'CANCELLED_BY_OPERATOR'
+        )`,
+    [passengerId, driverId]
+  );
+
+  if (activos.rowCount === 0) return 0;
+
+  const ids = activos.rows.map((fila) => fila.id);
+  await pool.query(
+    `DELETE FROM ofertas_asignacion
+      WHERE viaje_id = ANY($1::uuid[])`,
+    [ids]
+  );
+  await pool.query(
+    `UPDATE viajes
+        SET estado = 'CANCELLED_BY_OPERATOR',
+            actualizado_en = NOW()
+      WHERE id = ANY($1::uuid[])`,
+    [ids]
+  );
+  await pool.query(
+    `INSERT INTO historial_estados_viaje
+      (viaje_id, estado, actor_id, motivo, ocurrido_en)
+     SELECT id, 'CANCELLED_BY_OPERATOR', NULL,
+            'Reinicio del entorno demo', NOW()
+       FROM viajes
+      WHERE id = ANY($1::uuid[])`,
+    [ids]
+  );
+  return ids.length;
+}
+
 async function main() {
   cargarEntorno();
   const pool = new Pool({ connectionString: conexionPostgres() });
@@ -101,6 +144,12 @@ async function main() {
         permissions: ['drivers:enable', 'config:manage']
       }
     ];
+
+    const viajesReiniciados = await limpiarEstadoDemo(
+      pool,
+      usuarios[0].id,
+      usuarios[1].id
+    );
 
     for (const usuario of usuarios) {
       await guardarUsuario(pool, usuario);
@@ -147,7 +196,8 @@ async function main() {
     console.log(JSON.stringify({
       event: 'demo_data_ready',
       users: usuarios.map(({ email, role }) => ({ email, role, password })),
-      driverProfileEnabled: true
+      driverProfileEnabled: true,
+      resetActiveTrips: viajesReiniciados
     }));
   } finally {
     await pool.end();

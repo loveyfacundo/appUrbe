@@ -57,7 +57,8 @@ function crearServidor({
     limit: rateLimits.identity?.limit ?? 10,
     message: 'Se superó el límite de solicitudes de identidad. Intente nuevamente más tarde.',
     redisClient: clienteRedisRateLimit,
-    prefix: `${rateLimitPrefix}identity:`
+    prefix: `${rateLimitPrefix}identity:`,
+    skip: (req) => ['/sesion', '/auth/session', '/logout', '/auth/logout'].includes(req.path)
   });
   const crearLimitadorOperaciones = (grupo, limitePredeterminado) => {
     const configuracion = { ...rateLimits.expensive, ...rateLimits[grupo] };

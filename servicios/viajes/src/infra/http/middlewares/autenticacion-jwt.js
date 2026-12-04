@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { ErrorDeDominio } = require('../../../dominio/errores/errores');
 const { validarUuid } = require('../../../dominio/entidades/viaje');
+const { extraerTokenCookie } = require('../../../../../identidad/src/cookie-sesion');
 
 function decodificarBase64Url(valor) {
   if (typeof valor !== 'string' || !/^[A-Za-z0-9_-]+$/.test(valor)) {
@@ -79,7 +80,7 @@ function crearAutenticacionJwt(secret) {
       ));
     }
 
-    const token = extraerTokenBearer(req.get('authorization'));
+    const token = extraerTokenBearer(req.get('authorization')) || extraerTokenCookie(req);
     if (!token) {
       return next(new ErrorDeDominio('UNAUTHORIZED', 'Se requiere un token Bearer', 401));
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import AuthPage from './pages/AuthPage.jsx';
 import DashboardPage from './pages/dashboard/DashboardPage.jsx';
 import ToastViewport from './components/ToastViewport.jsx';
@@ -19,6 +19,7 @@ export default function App() {
   });
   const [session, setSession] = useState(null);
   const [sessionReady, setSessionReady] = useState(false);
+  const sessionChangedByUser = useRef(false);
   const [toasts, setToasts] = useState([]);
   const [notifications, setNotifications] = useState(() => {
     try {
@@ -63,10 +64,12 @@ export default function App() {
     }
     request('/api/v1/identidad/sesion')
       .then((result) => {
-        if (active && result?.user) setSession({ user: result.user });
+        if (active && !sessionChangedByUser.current && result?.user) {
+          setSession({ user: result.user });
+        }
       })
       .catch(() => {
-        if (active) setSession(null);
+        if (active && !sessionChangedByUser.current) setSession(null);
       })
       .finally(() => {
         if (active) setSessionReady(true);
@@ -75,6 +78,7 @@ export default function App() {
   }, []);
 
   function login(result) {
+    sessionChangedByUser.current = true;
     try {
       sessionStorage.removeItem(SESSION_KEY);
       sessionStorage.removeItem(NOTIFICATIONS_KEY);
@@ -86,6 +90,7 @@ export default function App() {
   }
 
   function logout() {
+    sessionChangedByUser.current = true;
     request('/api/v1/identidad/logout', { method: 'POST' }).catch(() => {});
     try {
       sessionStorage.removeItem(SESSION_KEY);

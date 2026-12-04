@@ -510,7 +510,11 @@ test('un reintento completa el cobro persistente si el primer intento falla desp
       return cobroPersistente.capturar(datos);
     }
   };
-  const modulo = crearModuloViajes({ pool, cobroSimulado: cobroConFalloTransitorio });
+  const modulo = crearModuloViajes({
+    pool,
+    cotizador: crearCotizadorDePrueba({ distanceKm: 0, durationMinutes: 0 }),
+    cobroSimulado: cobroConFalloTransitorio
+  });
   const identificadorViaje = crypto.randomUUID();
   const conductorId = crypto.randomUUID();
   const claveSolicitud = crypto.randomUUID();

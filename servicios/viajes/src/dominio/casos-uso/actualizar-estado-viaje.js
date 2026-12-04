@@ -81,7 +81,8 @@ class ActualizarEstadoViaje {
             viaje: idempotente.respuesta,
             clave,
             distanciaRealKm,
-            tiempoRealMin
+            tiempoRealMin,
+            tarifa: this._tarifaFija(idempotente.respuesta)
           });
         }
         return idempotente.respuesta;
@@ -92,11 +93,12 @@ class ActualizarEstadoViaje {
       if (estado === ESTADOS.FINALIZADO) {
         const viajeAntesDeFinalizar = await this.repositorio.buscarPorId(identificadorViaje);
         if (!viajeAntesDeFinalizar) throw new RecursoNoEncontrado();
-        tarifaFinal = await this._calcularTarifa({
-          viaje: viajeAntesDeFinalizar,
-          distanciaRealKm,
-          tiempoRealMin
-        });
+        tarifaFinal = this._tarifaFija(viajeAntesDeFinalizar) ||
+          await this._calcularTarifa({
+            viaje: viajeAntesDeFinalizar,
+            distanciaRealKm,
+            tiempoRealMin
+          });
         if (evento) {
           evento.payload.finalAmount = tarifaFinal.amount;
           evento.payload.currency = tarifaFinal.currency;
@@ -131,6 +133,11 @@ class ActualizarEstadoViaje {
         respuesta: viaje.toJSON()
       });
     });
+  }
+
+  _tarifaFija(viaje) {
+    const monto = viaje.montoFinal ?? viaje.montoEstimado;
+    return monto != null ? { amount: monto, currency: viaje.moneda || 'ARS' } : null;
   }
 
   async _calcularTarifa({ viaje, distanciaRealKm, tiempoRealMin }) {

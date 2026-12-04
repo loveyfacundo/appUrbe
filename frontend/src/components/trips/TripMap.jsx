@@ -7,14 +7,16 @@ import { fetchRoadGeometry, isValidRoadGeometry } from '../../utils/routing.js';
 
 setWorkerUrl(mapLibreWorkerUrl);
 
-export default function TripMap({ trip }) {
+export default function TripMap({ trip, liveLocation, routeStart, routeEnd, routeLegKey }) {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const markersRef = useRef([]);
   const driverMarkerRef = useRef(null);
   const routeCoordinatesRef = useRef([]);
-  const latestLocationRef = useRef(trip?.location);
-  latestLocationRef.current = trip?.location;
+  const currentLocation = trip?.location || liveLocation;
+  const latestLocationRef = useRef(currentLocation);
+  latestLocationRef.current = currentLocation;
+  const [routeStartAnchor, setRouteStartAnchor] = useState(null);
   const [mapReady, setMapReady] = useState(false);
   const [routeStatus, setRouteStatus] = useState('');
 
@@ -32,8 +34,13 @@ export default function TripMap({ trip }) {
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
     mapInstanceRef.current = map;
     map.once('load', () => setMapReady(true));
+    const resizeObserver = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => map.resize())
+      : null;
+    resizeObserver?.observe(mapContainerRef.current);
 
     return () => {
+      resizeObserver?.disconnect();
       markersRef.current.forEach((marker) => marker.remove());
       markersRef.current = [];
       driverMarkerRef.current?.remove();
@@ -47,6 +54,24 @@ export default function TripMap({ trip }) {
   const originLongitude = toCoordinate(trip?.origin?.longitude);
   const destinationLatitude = toCoordinate(trip?.destination?.latitude);
   const destinationLongitude = toCoordinate(trip?.destination?.longitude);
+  const lineStart = routeLegKey
+    ? routeStartAnchor || routeStart || trip?.location
+    : trip?.origin;
+  const lineEnd = routeEnd || trip?.destination;
+  const lineStartLatitude = toCoordinate(lineStart?.latitude);
+  const lineStartLongitude = toCoordinate(lineStart?.longitude);
+  const lineEndLatitude = toCoordinate(lineEnd?.latitude);
+  const lineEndLongitude = toCoordinate(lineEnd?.longitude);
+
+  useEffect(() => {
+    // On the pickup leg, starting at the passenger's origin creates a
+    // zero-length route. Wait for the driver's actual location instead.
+    setRouteStartAnchor(routeLegKey ? (routeStart || trip?.location || null) : null);
+  }, [routeLegKey]);
+
+  useEffect(() => {
+    if (routeLegKey && !routeStartAnchor && hasCoordinates(routeStart)) setRouteStartAnchor(routeStart);
+  }, [routeLegKey, routeStart?.latitude, routeStart?.longitude, routeStartAnchor]);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -89,8 +114,8 @@ export default function TripMap({ trip }) {
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !mapReady) return;
-    const latitude = toCoordinate(trip?.location?.latitude);
-    const longitude = toCoordinate(trip?.location?.longitude);
+    const latitude = toCoordinate(currentLocation?.latitude);
+    const longitude = toCoordinate(currentLocation?.longitude);
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
       driverMarkerRef.current?.remove();
       driverMarkerRef.current = null;
@@ -102,6 +127,9 @@ export default function TripMap({ trip }) {
       driverMarkerRef.current.setLngLat(coordinates);
       return;
     }
+    if (liveLocation && !trip?.location) {
+      map.easeTo({ center: coordinates, zoom: Math.max(map.getZoom(), 15), duration: 0 });
+    }
     driverMarkerRef.current = new Marker({
       element: createMapMarker('driver'),
       anchor: 'center'
@@ -109,7 +137,7 @@ export default function TripMap({ trip }) {
       .setLngLat(coordinates)
       .setPopup(new Popup({ offset: 28, closeButton: false }).setText('Ubicación en tiempo real del chofer'))
       .addTo(map);
-  }, [mapReady, trip?.location?.latitude, trip?.location?.longitude]);
+  }, [mapReady, currentLocation?.latitude, currentLocation?.longitude]);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -122,8 +150,8 @@ export default function TripMap({ trip }) {
     if (map.getLayer(casingLayerId)) map.removeLayer(casingLayerId);
     if (map.getSource(sourceId)) map.removeSource(sourceId);
 
-    if (!Number.isFinite(originLatitude) || !Number.isFinite(originLongitude) ||
-        !Number.isFinite(destinationLatitude) || !Number.isFinite(destinationLongitude)) {
+    if (!Number.isFinite(lineStartLatitude) || !Number.isFinite(lineStartLongitude) ||
+        !Number.isFinite(lineEndLatitude) || !Number.isFinite(lineEndLongitude)) {
       setRouteStatus('');
       return undefined;
     }
@@ -132,17 +160,17 @@ export default function TripMap({ trip }) {
     setRouteStatus('loading');
     routeCoordinatesRef.current = [];
     const tripBounds = new LngLatBounds();
-    tripBounds.extend([originLongitude, originLatitude]);
-    tripBounds.extend([destinationLongitude, destinationLatitude]);
+    tripBounds.extend([lineStartLongitude, lineStartLatitude]);
+    tripBounds.extend([lineEndLongitude, lineEndLatitude]);
     map.resize();
     map.fitBounds(tripBounds, { padding: 64, maxZoom: 16, duration: 0 });
 
-    const savedEstimate = isValidRoadGeometry(trip?.routeGeometry);
+    const savedEstimate = !routeLegKey && isValidRoadGeometry(trip?.routeGeometry);
     const routeRequest = savedEstimate
       ? Promise.resolve(trip.routeGeometry)
       : fetchRoadGeometry(
-        { latitude: originLatitude, longitude: originLongitude },
-        { latitude: destinationLatitude, longitude: destinationLongitude },
+        { latitude: lineStartLatitude, longitude: lineStartLongitude },
+        { latitude: lineEndLatitude, longitude: lineEndLongitude },
         { signal: controller.signal }
       );
     routeRequest.then((geometry) => {
@@ -163,11 +191,11 @@ export default function TripMap({ trip }) {
         paint: { 'line-color': '#235fbd', 'line-width': 5, 'line-opacity': 0.95 }
       });
       const routeBounds = new LngLatBounds();
-      routeBounds.extend([originLongitude, originLatitude]);
-      routeBounds.extend([destinationLongitude, destinationLatitude]);
+      routeBounds.extend([lineStartLongitude, lineStartLatitude]);
+      routeBounds.extend([lineEndLongitude, lineEndLatitude]);
       geometry.coordinates.forEach((coordinate) => routeBounds.extend(coordinate));
       const latestLocation = latestLocationRef.current;
-      if (trip?.id && hasCoordinates(latestLocation)) {
+      if (hasCoordinates(latestLocation)) {
         routeBounds.extend([toCoordinate(latestLocation.longitude), toCoordinate(latestLocation.latitude)]);
       }
       map.resize();
@@ -178,14 +206,46 @@ export default function TripMap({ trip }) {
     });
 
     return () => controller.abort();
-  }, [mapReady, originLatitude, originLongitude, destinationLatitude, destinationLongitude, trip?.id]);
+  }, [mapReady, lineStartLatitude, lineStartLongitude, lineEndLatitude, lineEndLongitude, routeLegKey, trip?.id]);
+
+  const canCenterOnDriver = hasCoordinates(currentLocation);
+
+  function centerOnDriver() {
+    const map = mapInstanceRef.current;
+    if (!map || !mapReady || !canCenterOnDriver) return;
+    const latitude = toCoordinate(currentLocation.latitude);
+    const longitude = toCoordinate(currentLocation.longitude);
+    map.resize();
+    map.easeTo({
+      center: [longitude, latitude],
+      zoom: Math.max(map.getZoom(), 16),
+      duration: 450
+    });
+  }
 
   return <div className="maplibre-map-wrapper">
     <div ref={mapContainerRef} className="maplibre-map" />
     {routeStatus && <div className={`map-status map-status-${routeStatus}`} role="status" aria-live="polite">
       {routeStatus === 'loading' ? 'Calculando ruta por calles…' : routeStatus === 'ready' ? 'Ruta vial' : 'Ruta vial no disponible'}
     </div>}
-    {trip?.driverId && !hasCoordinates(trip.location) && <div className="map-driver-status" role="status" aria-live="polite">
+    {canCenterOnDriver && (
+      <button
+        type="button"
+        className="map-center-driver-btn"
+        onClick={centerOnDriver}
+        disabled={!mapReady}
+        aria-label="Centrar mapa en la ubicación del chofer"
+        title="Centrar en la ubicación del chofer"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="7" />
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+          <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+        </svg>
+        <span>Centrar en chofer</span>
+      </button>
+    )}
+    {(trip?.driverId || liveLocation) && !canCenterOnDriver && <div className="map-driver-status" role="status" aria-live="polite">
       Esperando ubicación GPS del chofer
     </div>}
   </div>;

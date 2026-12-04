@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { Guidance, LocationField, RoutePreview, TripCard } from '../../components/trips/TripComponents.jsx';
+import { useEffect, useRef, useState } from 'react';
+import { LocationField, RoutePreview, TripCard } from '../../components/trips/TripComponents.jsx';
 import CancellationPanel from '../../components/trips/CancellationPanel.jsx';
 import { request } from '../../services/api.js';
-import { dateLabel, EMPTY_LOCATION, hasValidLocation, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
+import { dateLabel, hasValidLocation, RESISTENCIA_PRESETS, money } from '../../utils/trips.js';
 
 export default function PassengerPage({
   session,
@@ -15,11 +15,34 @@ export default function PassengerPage({
   cancellationPolicyError,
   onTripCancelled
 }) {
-  const [origin, setOrigin] = useState({ ...RESISTENCIA_PRESETS[1] }); // UTN FRRe por defecto
-  const [destination, setDestination] = useState({ ...RESISTENCIA_PRESETS[0] }); // Plaza 25 de Mayo por defecto
+  const [origin, setOrigin] = useState({ address: '', latitude: '', longitude: '' });
+  const [destination, setDestination] = useState({ address: '', latitude: '', longitude: '' });
   const [presetTarget, setPresetTarget] = useState('destination');
   const [busy, setBusy] = useState(false);
   const [resolvingPickup, setResolvingPickup] = useState(false);
+  const [quoteExpired, setQuoteExpired] = useState(false);
+  const [quoteSecondsLeft, setQuoteSecondsLeft] = useState(0);
+  const notifiedExpiredQuote = useRef(null);
+
+  useEffect(() => {
+    if (!quote?.expiresAt) {
+      setQuoteExpired(false);
+      setQuoteSecondsLeft(0);
+      return undefined;
+    }
+    const updateExpiry = () => {
+      const remainingSeconds = Math.max(0, Math.ceil((Date.parse(quote.expiresAt) - Date.now()) / 1000));
+      setQuoteSecondsLeft(remainingSeconds);
+      if (remainingSeconds === 0 && notifiedExpiredQuote.current !== quote.quoteId) {
+        notifiedExpiredQuote.current = quote.quoteId;
+        setQuoteExpired(true);
+        notify('La cotización venció. Volvé a calcular el precio antes de solicitar el viaje.', 'error');
+      }
+    };
+    updateExpiry();
+    const timer = setInterval(updateExpiry, 1000);
+    return () => clearInterval(timer);
+  }, [quote, notify]);
 
   function updatePoint(setPoint, key, value) {
     setPoint((current) => ({
@@ -72,7 +95,7 @@ export default function PassengerPage({
   }
 
   async function createTrip() {
-    if (!quote || resolvingPickup) return;
+    if (!quote || quoteExpired || resolvingPickup) return;
     setBusy(true);
     try {
       const cleanOrigin = {
@@ -94,6 +117,11 @@ export default function PassengerPage({
       setQuote(null);
       notify('Viaje solicitado. Estamos buscando un chofer disponible.');
     } catch (error) {
+      if (error.message?.toLocaleLowerCase('es-AR').includes('cotización') && error.message?.toLocaleLowerCase('es-AR').includes('venció')) {
+        setQuoteExpired(true);
+        notify('La cotización venció. Volvé a calcular el precio antes de solicitar el viaje.', 'error');
+        return;
+      }
       notify(error.message, 'error');
     } finally {
       setBusy(false);
@@ -137,19 +165,29 @@ export default function PassengerPage({
   }
 
   return <>
-    <div className="content-grid">
-      <section className="card card-pad">
-        <div className="card-header"><div><span className="step-label">PASO 01 · NUEVO VIAJE</span><h2 className="card-title" style={{ marginTop: 7 }}>Elegí tu recorrido</h2><p className="card-subtitle">La tarifa se estima en el servidor.</p></div><span className="status-badge">Auto</span></div>
+    <div className="content-grid passenger-trip-layout">
+      {trip ? <div className="passenger-active-info">
+        <TripCard trip={trip} showMap={false} />
+        <CancellationPanel
+          session={session}
+          trip={trip}
+          policy={cancellationPolicy}
+          policyError={cancellationPolicyError}
+          notify={notify}
+          onCancelled={onTripCancelled}
+        />
+      </div> : <section className="card card-pad">
+        <div className="card-header"><div><span className="step-label">PASO 1 · NUEVO VIAJE</span><h2 className="card-title" style={{ marginTop: 7 }}>Definí el origen y el destino</h2><p className="card-subtitle">Buscá ambos lugares para ver el precio estimado del viaje.</p></div></div>
         <form onSubmit={getQuote}>
           <div className="location-fields">
-            <LocationField type="origin" label="Punto de partida" point={origin} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setOrigin, key, value)} />
-            <LocationField type="destination" label="¿A dónde vamos?" point={destination} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setDestination, key, value)} />
+            <LocationField type="origin" label="Origen · ¿dónde te buscamos?" point={origin} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setOrigin, key, value)} />
+            <LocationField type="destination" label="Destino · ¿a dónde viajás?" point={destination} disabled={resolvingPickup} onChange={(key, value) => updatePoint(setDestination, key, value)} />
           </div>
           <div className="frequent-places">
-            <span className="frequent-places-label">Lugares frecuentes de Resistencia:</span>
+            <span className="frequent-places-label">Elegí un lugar frecuente de Resistencia:</span>
             <div className="place-target-row" role="group" aria-label="Aplicar lugar frecuente a">
-              <span>Usar como:</span>
-              <button className={`place-target${presetTarget === 'origin' ? ' is-active' : ''}`} type="button" aria-pressed={presetTarget === 'origin'} onClick={() => setPresetTarget('origin')}>Punto de partida</button>
+              <span>Agregarlo como:</span>
+              <button className={`place-target${presetTarget === 'origin' ? ' is-active' : ''}`} type="button" aria-pressed={presetTarget === 'origin'} onClick={() => setPresetTarget('origin')}>Origen</button>
               <button className={`place-target${presetTarget === 'destination' ? ' is-active' : ''}`} type="button" aria-pressed={presetTarget === 'destination'} onClick={() => setPresetTarget('destination')}>Destino</button>
             </div>
             <div className="place-presets">
@@ -169,28 +207,19 @@ export default function PassengerPage({
               ))}
             </div>
           </div>
-          <button className="inline-action location-action" type="button" disabled={resolvingPickup} onClick={useLocation}>{resolvingPickup ? 'Buscando dirección del punto…' : '◎ Usar mi ubicación actual como punto de recogida'}</button>
-          <p className="card-subtitle">Compartimos con el chofer solo el punto de recogida que indiques, no tu ubicación en vivo.</p>
-          {quote && <><div className="fare-box"><span>Estimación del viaje</span><strong className="fare-amount">{money(quote.amount, quote.currency)}</strong></div><p className="fare-footnote">Ruta vial: {quote.distanceKm.toLocaleString('es-AR', { maximumFractionDigits: 1 })} km · {Math.ceil(quote.estimatedMinutes)} min aprox. Válida hasta {dateLabel(quote.expiresAt)}; no contempla tráfico en vivo. El monto final puede variar según el recorrido medido.</p></>}
-          <button className="button button-primary button-wide" type="submit" disabled={busy || resolvingPickup || !hasValidLocation(origin) || !hasValidLocation(destination)}><span>{busy ? 'Calculando…' : quote ? 'Actualizar estimación' : 'Calcular estimación'}</span><span>↗</span></button>
-          {quote && <button className="button button-secondary button-wide" type="button" disabled={busy} onClick={createTrip}>Confirmar y solicitar viaje <span>→</span></button>}
+          <button className="inline-action location-action" type="button" disabled={resolvingPickup} onClick={useLocation}>{resolvingPickup ? 'Obteniendo tu ubicación…' : '◎ Usar mi ubicación actual como origen'}</button>
+          <p className="card-subtitle">Tu ubicación actual solo se usa para completar el origen; no compartimos tu posición en vivo durante el viaje.</p>
+          {quote && <><div className="fare-box"><span>{quoteExpired ? 'Cotización vencida' : 'Precio estimado'}</span><strong className="fare-amount">{money(quote.amount, quote.currency)}</strong></div><p className={`fare-footnote${quoteExpired ? ' is-expired' : ''}`} role={quoteExpired ? 'alert' : undefined}>{quoteExpired ? 'Para solicitar el viaje, calculá una cotización nueva.' : <>Recorrido estimado: {quote.distanceKm.toLocaleString('es-AR', { maximumFractionDigits: 1 })} km · {Math.ceil(quote.estimatedMinutes)} min. Vence en {Math.floor(quoteSecondsLeft / 60)}:{String(quoteSecondsLeft % 60).padStart(2, '0')}. No incluye demoras por tráfico.</>}</p></>}
+          <button className="button button-primary button-wide" type="submit" disabled={busy || resolvingPickup || !hasValidLocation(origin) || !hasValidLocation(destination)}><span>{busy ? 'Calculando precio…' : quote ? quoteExpired ? 'Re-cotizar viaje' : 'Actualizar precio estimado' : 'Calcular precio estimado'}</span><span>↗</span></button>
+          {quote && <button className="button button-secondary button-wide" type="button" disabled={busy || quoteExpired} onClick={createTrip}>Solicitar viaje · {money(quote.amount, quote.currency)} <span>→</span></button>}
         </form>
-      </section>
+      </section>}
       <div>
         {trip
-          ? <TripCard trip={trip} />
+          ? <TripCard trip={trip} showSummary={false} className="passenger-live-map" />
           : quote
-            ? <RoutePreview origin={quote.origin} destination={quote.destination} routeGeometry={quote.routeGeometry} />
+          ? <RoutePreview origin={quote.origin} destination={quote.destination} routeGeometry={quote.routeGeometry} />
             : <TripCard trip={null} />}
-        {trip && <CancellationPanel
-          session={session}
-          trip={trip}
-          policy={cancellationPolicy}
-          policyError={cancellationPolicyError}
-          notify={notify}
-          onCancelled={onTripCancelled}
-        />}
-        <section className="card card-pad guidance-card"><div className="card-header"><div><span className="step-label">SEGUIMIENTO</span><h2 className="card-title" style={{ marginTop: 7 }}>El viaje, paso a paso</h2></div></div><Guidance trip={trip} /></section>
       </div>
     </div>
   </>;

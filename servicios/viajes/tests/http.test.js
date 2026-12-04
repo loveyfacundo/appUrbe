@@ -909,7 +909,7 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
   assert.equal(completar.status, 200);
   const viajeCompletado = await completar.json();
   assert.equal(viajeCompletado.status, 'COMPLETED');
-  assert.equal(viajeCompletado.finalAmount, 500);
+  assert.equal(viajeCompletado.finalAmount, 3100);
   assert.deepEqual(
     modulo.publicador.eventos.slice(-2).map((evento) => evento.eventType),
     ['TripStarted', 'TripCompleted']
@@ -922,14 +922,14 @@ test('HTTP permite al conductor asignado avanzar el estado operativo', async (t)
     modulo.publicador.eventos.at(-1).payload.completedAt,
     viajeCompletado.updatedAt
   );
-  assert.equal(modulo.publicador.eventos.at(-1).payload.finalAmount, 500);
+  assert.equal(modulo.publicador.eventos.at(-1).payload.finalAmount, 3100);
   assert.equal(modulo.publicador.eventos.at(-1).payload.currency, 'ARS');
   const historial = await fetch(`${baseUrl}/api/v1/viajes/historial/conductor`, {
     headers: headers(token)
   });
   assert.equal(historial.status, 200);
   const viajesDelConductor = await historial.json();
-  assert.equal(viajesDelConductor.find((item) => item.id === creado.identificador).finalAmount, 500);
+  assert.equal(viajesDelConductor.find((item) => item.id === creado.identificador).finalAmount, 3100);
 });
 
 test('la oferta muestra el nombre del pasajero y el pasajero recibe chofer y vehículo al asignarse', async (t) => {
@@ -1325,16 +1325,45 @@ test('HTTP agrega encabezados de seguridad y limita CORS a los orígenes permiti
   });
   assert.equal(permitida.status, 200);
   assert.equal(permitida.headers.get('x-content-type-options'), 'nosniff');
-  assert.ok(permitida.headers.get('content-security-policy'));
+  const csp = permitida.headers.get('content-security-policy');
+  assert.ok(csp);
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /worker-src 'self' blob:/);
+  assert.match(csp, /https:\/\/tiles\.openfreemap\.org/);
+  assert.match(csp, /https:\/\/photon\.komoot\.io/);
+  assert.match(csp, /https:\/\/nominatim\.openstreetmap\.org/);
+  assert.match(csp, /https:\/\/router\.project-osrm\.org/);
+  assert.equal(csp.includes('upgrade-insecure-requests'), false);
   assert.equal(
     permitida.headers.get('access-control-allow-origin'),
     'https://frontend.appurbe.test'
+  );
+  assert.equal(
+    permitida.headers.get('access-control-allow-credentials'),
+    'true'
   );
 
   const bloqueada = await fetch(`${baseUrl}/health`, {
     headers: { origin: 'https://sitio-no-autorizado.test' }
   });
   assert.equal(bloqueada.headers.get('access-control-allow-origin'), null);
+
+  const forceHttpsAnterior = process.env.FORCE_HTTPS;
+  process.env.FORCE_HTTPS = 'true';
+  t.after(() => {
+    if (forceHttpsAnterior === undefined) delete process.env.FORCE_HTTPS;
+    else process.env.FORCE_HTTPS = forceHttpsAnterior;
+  });
+  const baseUrlHttps = await iniciarApp(t, {
+    corsOrigins: ['https://frontend.appurbe.test']
+  });
+  const respuestaHttps = await fetch(`${baseUrlHttps}/health`);
+  assert.match(
+    respuestaHttps.headers.get('content-security-policy'),
+    /upgrade-insecure-requests/
+  );
 });
 
 test('HTTP limita intentos de login y operaciones costosas con 429 y headers', async (t) => {
@@ -1508,4 +1537,125 @@ test('HTTP rechaza prototype pollution e inyección en campos de búsqueda', asy
   });
   assert.equal(perfil.status, 422);
   assert.equal(({}).polluted, undefined);
+});
+
+test('HTTP gestiona sesión con cookie HttpOnly, la restaura, autoriza rutas y cierra sesión', async (t) => {
+  const baseUrl = await iniciarApp(t);
+  const email = `cookie-${crypto.randomUUID()}@appurbe.test`;
+  const registro = await fetch(`${baseUrl}/api/v1/identidad/registro`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId,
+      'idempotency-key': crypto.randomUUID()
+    },
+    body: JSON.stringify({
+      name: 'Pasajero Cookie',
+      email,
+      password: 'secreto123',
+      role: 'pasajero'
+    })
+  });
+  assert.equal(registro.status, 201);
+  const sesionRegistrada = await registro.json();
+  const cookieRegistro = registro.headers.get('set-cookie');
+  assert.ok(cookieRegistro);
+  assert.match(cookieRegistro, /^appurbe_session=[^;]+/);
+  assert.match(cookieRegistro, /HttpOnly/i);
+  assert.match(cookieRegistro, /SameSite=Lax/i);
+  assert.match(cookieRegistro, /Path=\//i);
+  assert.equal(/;\s*Secure\b/i.test(cookieRegistro), false);
+
+  const cookiePar = cookieRegistro.split(';')[0];
+
+  const sinCookie = await fetch(`${baseUrl}/api/v1/identidad/sesion`, {
+    headers: { 'x-correlation-id': correlationId }
+  });
+  assert.equal(sinCookie.status, 401);
+
+  const cookieInvalida = await fetch(`${baseUrl}/api/v1/identidad/sesion`, {
+    headers: {
+      'x-correlation-id': correlationId,
+      cookie: 'appurbe_session=token-invalido'
+    }
+  });
+  assert.equal(cookieInvalida.status, 401);
+
+  const usuarioDesconocido = await fetch(`${baseUrl}/api/v1/identidad/sesion`, {
+    headers: {
+      'x-correlation-id': correlationId,
+      cookie: `appurbe_session=${crearToken(otroUsuarioId)}`
+    }
+  });
+  assert.equal(usuarioDesconocido.status, 401);
+  assert.match(usuarioDesconocido.headers.get('set-cookie') || '', /appurbe_session=;/);
+
+  const sesionActual = await fetch(`${baseUrl}/api/v1/identidad/sesion`, {
+    headers: {
+      'x-correlation-id': correlationId,
+      cookie: cookiePar
+    }
+  });
+  assert.equal(sesionActual.status, 200);
+  assert.deepEqual((await sesionActual.json()).user, sesionRegistrada.user);
+
+  const estimacion = await fetch(`${baseUrl}/api/v1/tarifas/estimacion`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId,
+      'idempotency-key': crypto.randomUUID(),
+      cookie: cookiePar
+    },
+    body: JSON.stringify(ubicaciones)
+  });
+  assert.equal(estimacion.status, 200);
+
+  const viaje = await fetch(`${baseUrl}/api/v1/viajes`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId,
+      'idempotency-key': crypto.randomUUID(),
+      cookie: cookiePar
+    },
+    body: JSON.stringify(ubicaciones)
+  });
+  assert.equal(viaje.status, 201);
+  const viajeCreado = await viaje.json();
+
+  const consultaViaje = await fetch(`${baseUrl}/api/v1/viajes/${viajeCreado.id}`, {
+    headers: {
+      'x-correlation-id': correlationId,
+      cookie: cookiePar
+    }
+  });
+  assert.equal(consultaViaje.status, 200);
+
+  const login = await fetch(`${baseUrl}/api/v1/identidad/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-correlation-id': correlationId,
+      'x-forwarded-proto': 'https'
+    },
+    body: JSON.stringify({ email, password: 'secreto123' })
+  });
+  assert.equal(login.status, 200);
+  const cookieLoginHttps = login.headers.get('set-cookie');
+  assert.match(cookieLoginHttps, /^appurbe_session=[^;]+/);
+  assert.match(cookieLoginHttps, /HttpOnly/i);
+  assert.match(cookieLoginHttps, /Secure/i);
+
+  const logout = await fetch(`${baseUrl}/api/v1/identidad/logout`, {
+    method: 'POST',
+    headers: {
+      'x-correlation-id': correlationId,
+      cookie: cookiePar
+    }
+  });
+  assert.equal(logout.status, 200);
+  const cookieLogout = logout.headers.get('set-cookie');
+  assert.match(cookieLogout, /^appurbe_session=;/);
+  assert.match(cookieLogout, /Expires=Thu, 01 Jan 1970/i);
 });

@@ -44,12 +44,34 @@ function obtenerOrigenesPermitidos(configurados = process.env.CORS_ORIGINS) {
   );
 }
 
+const DIRECTIVAS_CSP_BASE = Object.freeze({
+  defaultSrc: ["'self'"],
+  baseUri: ["'self'"],
+  objectSrc: ["'none'"],
+  frameAncestors: ["'none'"],
+  scriptSrc: ["'self'"],
+  styleSrc: ["'self'", "'unsafe-inline'"],
+  imgSrc: ["'self'", 'data:', 'blob:', 'https://tiles.openfreemap.org'],
+  fontSrc: ["'self'", 'data:', 'https://tiles.openfreemap.org'],
+  workerSrc: ["'self'", 'blob:'],
+  childSrc: ["'self'", 'blob:'],
+  connectSrc: [
+    "'self'",
+    'https://tiles.openfreemap.org',
+    'https://photon.komoot.io',
+    'https://nominatim.openstreetmap.org',
+    'https://router.project-osrm.org'
+  ],
+  formAction: ["'self'"]
+});
+
 function crearCors(configurados) {
   const origenesPermitidos = obtenerOrigenesPermitidos(configurados);
   return cors({
     origin(origen, callback) {
       callback(null, !origen || origenesPermitidos.has(origen));
     },
+    credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Authorization',
@@ -61,18 +83,24 @@ function crearCors(configurados) {
   });
 }
 
-function crearEncabezadosSeguridad(produccion = process.env.NODE_ENV === 'production') {
+function crearEncabezadosSeguridad(
+  produccion = process.env.NODE_ENV === 'production',
+  forzarHttps = process.env.FORCE_HTTPS === 'true'
+) {
   return helmet({
     strictTransportSecurity: produccion
       ? { maxAge: 31536000, includeSubDomains: true }
       : false,
-    contentSecurityPolicy: produccion
-      ? undefined
-      : { directives: { 'upgrade-insecure-requests': null } }
+    contentSecurityPolicy: {
+      directives: {
+        ...DIRECTIVAS_CSP_BASE,
+        'upgrade-insecure-requests': forzarHttps ? [] : null
+      }
+    }
   });
 }
 
-function crearLimitador({ windowMs, limit, message, redisClient, prefix, keyGenerator }) {
+function crearLimitador({ windowMs, limit, message, redisClient, prefix, keyGenerator, skip }) {
   let conexionRedis;
   const store = redisClient
     ? new RedisStore({
@@ -98,6 +126,7 @@ function crearLimitador({ windowMs, limit, message, redisClient, prefix, keyGene
     windowMs,
     limit,
     ...(keyGenerator ? { keyGenerator } : {}),
+    ...(skip ? { skip } : {}),
     ...(store ? { store } : {}),
     standardHeaders: 'draft-6',
     legacyHeaders: false,

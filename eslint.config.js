@@ -50,7 +50,16 @@ module.exports = [
     },
     rules: {
       'no-undef': 'error',
-      'no-unreachable': 'error'
+      'no-unreachable': 'error',
+      'no-eval': 'error',
+      'no-implied-eval': 'error',
+      'no-new-func': 'error',
+      'no-script-url': 'error',
+      'no-proto': 'error',
+      'no-extend-native': 'error',
+      'no-obj-calls': 'error',
+      'no-unsafe-negation': 'error',
+      'no-caller': 'error'
     }
   }
 ];

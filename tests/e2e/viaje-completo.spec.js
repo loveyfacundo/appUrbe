@@ -27,6 +27,7 @@ test.describe('Viaje completo E2E sobre contenedores', () => {
   let backendReady = false;
 
   test.beforeAll(async () => {
+    if (!requireContainers) return;
     backendReady = await checkBackendReady();
     if (!backendReady && requireContainers) {
       throw new Error(
@@ -36,7 +37,7 @@ test.describe('Viaje completo E2E sobre contenedores', () => {
   });
 
   test('pasajero y chofer completan un viaje de punta a punta en el frontend real', async ({ browser }) => {
-    test.skip(!backendReady, `Requiere contenedores activos en ${appUrl} (docker compose up -d --build).`);
+    test.skip(!requireContainers || !backendReady, `Requiere contenedores activos en ${appUrl} (npm run test:e2e:containers).`);
     test.setTimeout(60_000);
 
     const driverContext = await browser.newContext({
@@ -146,7 +147,7 @@ test.describe('Viaje completo E2E sobre contenedores', () => {
   });
 
   test('el pasajero ve la penalidad y cancela el viaje desde el frontend', async ({ browser }) => {
-    test.skip(!backendReady, `Requiere contenedores activos en ${appUrl} (docker compose up -d --build).`);
+    test.skip(!requireContainers || !backendReady, `Requiere contenedores activos en ${appUrl} (npm run test:e2e:containers).`);
     test.setTimeout(60_000);
 
     const driverContext = await browser.newContext({

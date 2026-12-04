@@ -409,7 +409,7 @@ test('completar un viaje con la misma clave no duplica cobro ni eventos externos
 
   assert.deepEqual(finalizacionRepetida, finalizado);
   assert.equal(finalizado.estado, ESTADOS.FINALIZADO);
-  assert.equal(finalizado.montoFinal, 500);
+  assert.equal(finalizado.montoFinal, 3100);
   assert.equal(modulo.casosUso.actualizarEstado.cobroSimulado.cobros.size, 1);
   for (const evento of ['TripRequested', 'DriverAssigned', 'TripStarted', 'TripCompleted']) {
     assert.equal(
@@ -466,6 +466,32 @@ test('completar sin métricas GPS usa distancia y duración de la ruta estimada'
   assert.equal(finalizado.montoFinal, 3100);
 });
 
+test('completar sin monto estimado calcula tarifa según distancia y duración reales', async () => {
+  const modulo = crearModuloViajes();
+  const conductorId = '6a1d6a80-8fb2-4c6a-9c70-4e8d2fd2b765';
+  const actor = { identificador: conductorId, roles: ['chofer'] };
+  const creado = await solicitar(modulo, 'sin-estimado');
+  const entidad = await modulo.repositorio.buscarPorId(creado.identificador);
+  entidad.montoEstimado = null;
+  entidad.despachar().asignar(conductorId)
+    .marcarEnCamino(conductorId)
+    .llegarAlOrigen(conductorId)
+    .iniciarEnCurso(conductorId);
+  await modulo.repositorio.guardar(entidad);
+
+  const finalizado = await modulo.casosUso.actualizarEstado.ejecutar({
+    identificadorViaje: creado.identificador,
+    actor,
+    estado: ESTADOS.FINALIZADO,
+    distanciaRealKm: 0,
+    tiempoRealMin: 0,
+    claveIdempotencia: 'finalizacion-sin-estimado',
+    idCorrelacion
+  });
+
+  assert.equal(finalizado.montoFinal, 500);
+});
+
 test('un reintento completa el cobro persistente si el primer intento falla después de finalizar', {
   skip: !process.env.TEST_DATABASE_URL
 }, async () => {
@@ -484,7 +510,11 @@ test('un reintento completa el cobro persistente si el primer intento falla desp
       return cobroPersistente.capturar(datos);
     }
   };
-  const modulo = crearModuloViajes({ pool, cobroSimulado: cobroConFalloTransitorio });
+  const modulo = crearModuloViajes({
+    pool,
+    cotizador: crearCotizadorDePrueba({ distanceKm: 0, durationMinutes: 0 }),
+    cobroSimulado: cobroConFalloTransitorio
+  });
   const identificadorViaje = crypto.randomUUID();
   const conductorId = crypto.randomUUID();
   const claveSolicitud = crypto.randomUUID();

@@ -173,7 +173,7 @@ export function LocationField({ type, label, point, onChange, disabled = false }
           minLength="3"
           maxLength="200"
           required
-          placeholder="Buscá una dirección o lugar"
+          placeholder={type === 'origin' ? 'Buscá la dirección donde te buscamos' : 'Buscá la dirección de destino'}
           onChange={handleAddressInput}
           disabled={disabled}
         />
@@ -208,7 +208,7 @@ export function LocationField({ type, label, point, onChange, disabled = false }
         </div>
       )}
       {!disabled && !hasValidLocation(point) && (
-        <p className="location-selection-hint">Elegí una sugerencia para ubicar el punto en el mapa.</p>
+        <p className="location-selection-hint">Escribí una dirección o lugar y elegí un resultado para confirmar este punto en el mapa.</p>
       )}
     </div>
   </div>;

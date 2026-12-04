@@ -1,9 +1,11 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const { exigirRol } = require('./servicio-identidad');
+const { establecerCookieSesion, limpiarCookieSesion } = require('./cookie-sesion');
 const {
   ErrorDeDominio,
-  OperacionNoPermitida
+  OperacionNoPermitida,
+  RecursoNoEncontrado
 } = require('../../viajes/src/dominio/errores/errores');
 const { compilarEsquema } = require('../../viajes/src/infra/http/validadores/validar-esquema');
 const {
@@ -81,6 +83,7 @@ function crearRutasIdentidad({
           datos: req.body
         })
       });
+      establecerCookieSesion(res, req, sesion.accessToken, { maxAgeSegundos: sesion.expiresIn });
       res.status(201).json(sesion);
     } catch (error) {
       next(error);
@@ -104,6 +107,7 @@ function crearRutasIdentidad({
           datos: { ...req.body, role }
         })
       });
+      establecerCookieSesion(res, req, sesion.accessToken, { maxAgeSegundos: sesion.expiresIn });
       res.status(201).json(sesion);
     } catch (error) {
       next(error);
@@ -113,13 +117,50 @@ function crearRutasIdentidad({
   router.post(['/login', '/auth/login'], limitarLogin, async (req, res, next) => {
     try {
       esquemaLogin(req.body);
-      res.status(200).json(await servicio.login({
+      const sesion = await servicio.login({
         email: req.body.email,
         password: req.body.password
-      }));
+      });
+      establecerCookieSesion(res, req, sesion.accessToken, { maxAgeSegundos: sesion.expiresIn });
+      res.status(200).json(sesion);
     } catch (error) {
       next(error);
     }
+  });
+
+  router.get(['/sesion', '/auth/session'], autenticar, async (req, res, next) => {
+    try {
+      let usuario;
+      try {
+        usuario = await servicio.obtenerPorId(req.actor.identificador);
+      } catch (error) {
+        if (error instanceof RecursoNoEncontrado) {
+          limpiarCookieSesion(res, req);
+          throw new ErrorDeDominio('UNAUTHORIZED', 'La sesión ya no es válida', 401);
+        }
+        throw error;
+      }
+      if (!usuario.active) {
+        limpiarCookieSesion(res, req);
+        throw new ErrorDeDominio('UNAUTHORIZED', 'La sesión ya no es válida', 401);
+      }
+      res.status(200).json({
+        user: {
+          id: usuario.id,
+          name: usuario.name,
+          email: usuario.email,
+          role: usuario.role,
+          permissions: usuario.permissions
+        }
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(['/logout', '/auth/logout'], (req, res) => {
+    limpiarCookieSesion(res, req);
+    res.status(200).json({ status: 'ok' });
   });
 
   router.post('/usuarios', autenticar, async (req, res, next) => {

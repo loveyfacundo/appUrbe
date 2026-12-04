@@ -45,11 +45,13 @@ npm ci
 npm run setup
 ```
 
-4. **Ejecutar todos los tests con un comando único:**
+4. **Ejecutar el pipeline completo con un comando único** (lint, configuración, SAST, auditoría, unitarios, integración cuando hay servicios configurados, build y E2E):
 
 ```powershell
-npm test
+npm run test:ci
 ```
+
+`npm test` ejecuta el mismo pipeline. Para correr una sola suite, están disponibles `npm run test:unit`, `npm run test:e2e` y `npm run test:integrations`.
 
 5. **Ejecutar la colección de requests de la demo** (el servidor ya queda arriba con Docker Compose en `http://localhost:3000`; si se prefiere correrlo fuera del contenedor, detenerlo con `docker compose stop app` y usar `npm start`):
 

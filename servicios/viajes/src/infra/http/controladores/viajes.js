@@ -126,6 +126,7 @@ const ESTADOS_TERMINALES = new Set([
   ESTADOS.CANCELADO,
   ESTADOS.CANCELADO_PASAJERO,
   ESTADOS.CANCELADO_CHOFER,
+  ESTADOS.CANCELADO_OPERADOR,
   ESTADOS.SIN_CONDUCTOR
 ]);
 
@@ -294,19 +295,21 @@ function crearControladorViajes(casosUso, {
       const ofertas = gestorOfertas
         ? await gestorOfertas.listarParaConductor(req.actor.identificador)
         : [];
-      const oferta = ofertas[0];
-      if (oferta) {
+      const ofertasConViaje = (await Promise.all(ofertas.map(async (oferta) => {
         const viaje = await repositorioViajes.buscarPorId(oferta.tripId);
-        if (viaje?.estado === ESTADOS.DESPACHANDO) {
-          return res.status(200).json({
-            offer: {
-              driverId: req.actor.identificador,
-              expiresAt: oferta.expiresAt,
-              ttlSeconds: oferta.ttlSeconds
-            },
-            trip: await serializar(viaje)
-          });
-        }
+        if (viaje?.estado !== ESTADOS.DESPACHANDO) return null;
+        return {
+          offer: {
+            driverId: req.actor.identificador,
+            expiresAt: oferta.expiresAt,
+            ttlSeconds: oferta.ttlSeconds,
+            distanceMeters: oferta.distanceMeters
+          },
+          trip: await serializar(viaje)
+        };
+      }))).filter(Boolean);
+      if (ofertasConViaje.length) {
+        return res.status(200).json({ ...ofertasConViaje[0], offers: ofertasConViaje });
       }
       const historial = await repositorioViajes.buscarHistorialConductor(req.actor.identificador);
       const viajeActivo = historial

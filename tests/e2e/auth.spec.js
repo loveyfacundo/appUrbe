@@ -2,6 +2,11 @@ const { test, expect } = require('@playwright/test');
 
 test.describe('Autenticación', () => {
   test('muestra el acceso y permite abrir el registro', async ({ page }) => {
+    await page.route('**/api/v1/identidad/sesion', (route) => route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ message: 'No hay una sesión activa' })
+    }));
     await page.goto('/');
 
     await expect(page.getByRole('heading', { name: 'Qué bueno verte.' })).toBeVisible();
@@ -14,6 +19,11 @@ test.describe('Autenticación', () => {
   });
 
   test('muestra el error de credenciales devuelto por la API', async ({ page }) => {
+    await page.route('**/api/v1/identidad/sesion', (route) => route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ message: 'No hay una sesión activa' })
+    }));
     await page.route('**/api/v1/identidad/login', (route) => route.fulfill({
       status: 401,
       contentType: 'application/json',

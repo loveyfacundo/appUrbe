@@ -10,7 +10,7 @@ export default function AuthLayout({ title, subtitle, children, themeToggle }) {
           <h1>Tu ciudad,<br />en movimiento.</h1>
           <p>Un viaje más simple empieza acá. Cotizá, encontrá tu chofer y seguí cada tramo en tiempo real.</p>
         </div>
-        <div className="intro-footer"><span>BUENOS AIRES, ARGENTINA</span><span>APPURBE · 2026</span></div>
+        <div className="intro-footer"><span>APPURBE · MOVILIDAD URBANA</span><span>APPURBE · 2026</span></div>
       </section>
       <section className="auth-panel">
         {themeToggle}

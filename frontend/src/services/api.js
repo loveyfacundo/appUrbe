@@ -5,6 +5,7 @@ export function uuid() {
 export async function request(path, { method = 'GET', body, token, headers = {} } = {}) {
   const response = await fetch(path, {
     method,
+    credentials: 'include',
     headers: {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),

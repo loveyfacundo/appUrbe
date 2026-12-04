@@ -14,24 +14,26 @@ export function RoutePreview({ origin, destination, routeGeometry }) {
   </article>;
 }
 
-export function TripCard({ trip, actions }) {
+export function TripCard({ trip, actions, liveLocation, routeStart, routeEnd, routeLegKey, className = '', showMap = true, showSummary = true }) {
   const finalAmount = trip && Number.isFinite(trip.finalAmount) ? trip.finalAmount : null;
   const estimatedAmount = trip && Number.isFinite(trip.estimatedAmount) ? trip.estimatedAmount : null;
   const amount = finalAmount ?? estimatedAmount;
-  return <article className="card trip-card">
-    <div className="map-top"><div><h2 className="card-title">Tu recorrido</h2><p className="card-subtitle">{trip ? trip.driverId ? 'Siguiendo el viaje por calles.' : 'Esperando asignación de chofer.' : 'Mapa de calles activo.'}</p></div><span className={`status-badge${trip ? ` status-${statusTone(trip.status)}` : ''}`}>{trip ? statusLabel(trip.status) : 'Sin viaje activo'}</span></div>
-    <div className="map-canvas" style={{ minHeight: '320px', position: 'relative' }}>
-      <TripMap trip={trip} />
-    </div>
-    {trip && <div className="map-legend"><span className="legend-item"><i className="legend-swatch" />Origen</span><span className="legend-item"><i className="legend-swatch legend-swatch-end" />Destino</span>{trip.driverId && <span className="legend-item"><i className="legend-swatch legend-swatch-driver" />Chofer</span>}</div>}
-    {trip ? <div className="trip-summary">
+  return <article className={`card trip-card ${className}`.trim()}>
+    <div className="map-top"><div><h2 className="card-title">{showMap ? 'Tu recorrido' : 'Información del viaje'}</h2><p className="card-subtitle">{trip ? trip.driverId ? 'Siguiendo el viaje por calles.' : 'Esperando asignación de chofer.' : 'Mapa de calles activo.'}</p></div><span className={`status-badge${trip ? ` status-${statusTone(trip.status)}` : ''}`}>{trip ? statusLabel(trip.status) : 'Sin viaje activo'}</span></div>
+    {showMap && <>
+      <div className="map-canvas" style={{ minHeight: '320px', position: 'relative' }}>
+        <TripMap trip={trip} liveLocation={liveLocation} routeStart={routeStart} routeEnd={routeEnd} routeLegKey={routeLegKey} />
+      </div>
+      {trip && <div className="map-legend"><span className="legend-item"><i className="legend-swatch" />Origen</span><span className="legend-item"><i className="legend-swatch legend-swatch-end" />Destino</span>{trip.driverId && <span className="legend-item"><i className="legend-swatch legend-swatch-driver" />Chofer</span>}</div>}
+    </>}
+    {trip && showSummary ? <div className="trip-summary">
       <div className="trip-summary-top"><code className="trip-id">{trip.id}</code><span className="trip-time">{dateLabel(trip.updatedAt)}</span></div>
-      <div className="timeline" aria-label="Progreso del viaje">{TRIP_STEPS.map(([status, label], index) => {
+      <div className="timeline-viewport"><div className="timeline" style={{ '--timeline-count': TRIP_STEPS.length }} aria-label="Progreso del viaje">{TRIP_STEPS.map(([status, label], index) => {
         const progress = TRIP_STEPS.findIndex(([value]) => value === trip.status);
         const failed = ['NO_DRIVERS_AVAILABLE', 'CANCELLED', 'CANCELLED_BY_PASSENGER', 'CANCELLED_BY_DRIVER', 'CANCELLED_BY_OPERATOR'].includes(trip.status);
         const done = !failed && progress >= index && progress >= 0;
         return <div key={status} className={`timeline-step${done ? ' is-done' : ''}${progress === index && !failed ? ' is-current' : ''}`}><span className="timeline-point" /><span>{label}</span></div>;
-      })}</div>
+      })}</div></div>
       <div className="trip-summary-top"><span className="card-subtitle">{trip.origin?.address} → {trip.destination?.address}</span><CopyButton value={trip.id} notify={() => {}} /></div>
       {amount != null && <div className="trip-fare-summary">
         <span>{finalAmount == null ? 'Monto estimado' : 'Monto final'}</span>
@@ -45,7 +47,7 @@ export function TripCard({ trip, actions }) {
           <Detail label="Patente">{trip.vehicle.plate}</Detail>
         </>}
       </div>}
-    </div> : <div className="empty-state"><div><span className="empty-icon">↗</span><strong>Tu próximo viaje empieza acá</strong><p>Elegí origen y destino en Resistencia para calcular la tarifa.</p></div></div>}
+    </div> : !trip && <div className="empty-state"><div><span className="empty-icon">↗</span><strong>Tu próximo viaje empieza acá</strong><p>Elegí origen y destino en Resistencia para calcular la tarifa.</p></div></div>}
     {trip && actions && <div className="trip-card-actions">{actions}</div>}
   </article>;
 }

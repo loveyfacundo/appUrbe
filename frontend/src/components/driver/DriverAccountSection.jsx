@@ -3,14 +3,6 @@ import Field from '../Field.jsx';
 export default function DriverAccountSection({
   status,
   session,
-  availabilityBusy,
-  availabilityLocationBusy,
-  availabilityLocationAttempted,
-  availabilityLocationError,
-  sharingAvailabilityLocation,
-  hasActiveTrip,
-  onRetryGps,
-  onToggleAvailability,
   onCreateProfile,
   onAddVehicle
 }) {
@@ -35,7 +27,6 @@ export default function DriverAccountSection({
         <Field label="Año"><input name="year" type="number" min="1950" max="2200" defaultValue="2022" required /></Field>
         <button className="button button-primary field-full" type="submit">Registrar vehículo</button>
       </form>}
-      {enabled && <div className="switch-row"><div className="switch-copy"><strong>Disponibilidad</strong><span>{availabilityBusy ? 'Actualizando disponibilidad…' : hasActiveTrip ? 'Estás realizando un viaje; tu disponibilidad no se puede cambiar.' : availabilityLocationBusy ? 'Obteniendo tu ubicación para recibir ofertas…' : status.available ? sharingAvailabilityLocation ? 'Compartiendo ubicación para recibir ofertas.' : availabilityLocationError ? 'No se pudo compartir el GPS. Revisá los permisos para reintentar.' : 'Activa; esperando ubicación para buscar viajes cercanos.' : 'Activá tu disponibilidad para recibir viajes.'}</span></div><div className="availability-controls">{status.available && !hasActiveTrip && availabilityLocationAttempted && !sharingAvailabilityLocation && !availabilityLocationBusy && <button className="button button-ghost small-button" type="button" disabled={availabilityBusy} onClick={onRetryGps}>Reintentar GPS</button>}<button className={`switch${status.available ? ' is-on' : ''}`} type="button" role="switch" aria-checked={Boolean(status.available)} disabled={availabilityBusy || hasActiveTrip} onClick={onToggleAvailability} /></div></div>}
       {!enabled && ready && <div className="banner"><span>i</span><div>Pedile al administrador que habilite tu perfil con tu ID: <strong>{session.user.id}</strong></div></div>}
   </section>;
 }

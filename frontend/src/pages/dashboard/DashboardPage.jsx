@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Footer from '../../layout/footer/Footer.jsx';
 import Header from '../../layout/header/Header.jsx';
 import { request, uuid } from '../../services/api.js';
@@ -8,9 +8,23 @@ import DriverPage from '../driver/DriverPage.jsx';
 import HistoryPage from '../history/HistoryPage.jsx';
 import PenaltiesPage from '../PenaltiesPage.jsx';
 import PassengerPage from '../passenger/PassengerPage.jsx';
+import NotificationCenter from '../../components/NotificationCenter.jsx';
+import ThemeToggle from '../../components/ThemeToggle.jsx';
 import { money, TERMINAL_STATUSES } from '../../utils/trips.js';
 
-function AppShell({ session, notify, logout, theme, onThemeToggle }) {
+const PASSENGER_STATUS_NOTIFICATIONS = {
+  ASSIGNED: ['¡Chofer asignado! Tu viaje ya tiene un conductor.', 'success'],
+  DRIVER_ARRIVING: ['Tu chofer está en camino hacia el punto de recogida.', 'info'],
+  DRIVER_ARRIVED: ['Tu chofer llegó al punto de recogida.', 'info'],
+  IN_PROGRESS: ['Viaje en curso. ¡Buen viaje!', 'success'],
+  COMPLETED: ['Viaje finalizado. Ya está disponible en tu historial.', 'success'],
+  NO_DRIVERS_AVAILABLE: ['No pudimos asignarte un chofer a este viaje. Podés volver a intentarlo en unos minutos.', 'error'],
+  CANCELLED_BY_DRIVER: ['El chofer canceló el viaje.', 'error'],
+  CANCELLED_BY_OPERATOR: ['Un operador canceló el viaje.', 'error'],
+  CANCELLED: ['El viaje fue cancelado.', 'error']
+};
+
+function AppShell({ session, notify, logout, theme, onThemeToggle, notifications, onDismissNotification, onClearNotifications }) {
   const [section, setSection] = useState('overview');
   const [trip, setTrip] = useState(null);
   const [tripId, setTripId] = useState(sessionStorage.getItem(ACTIVE_TRIP_KEY) || '');
@@ -24,27 +38,55 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
   const [streamOnline, setStreamOnline] = useState(false);
   const [locationMode, setLocationMode] = useState('');
   const [quote, setQuote] = useState(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const driverAvailabilityMessages = useRef(new Set());
+  const lastNotifiedPassengerTrip = useRef({ tripId: null, status: null });
   const role = session.user.role;
   const trackedTripId = role === 'pasajero' ? tripId : driverTrip?.id;
+  const notifyDriverAvailability = useCallback((message, kind) => {
+    if (driverAvailabilityMessages.current.has(message)) return;
+    driverAvailabilityMessages.current.add(message);
+    notify(message, kind);
+  }, [notify]);
+  const resetDriverAvailabilityMessages = useCallback(() => {
+    driverAvailabilityMessages.current.clear();
+  }, []);
 
   useEffect(() => {
-    if (role === 'pasajero' && tripId && trip && TERMINAL_STATUSES.has(trip.status)) {
-      if (trip.status === 'COMPLETED') {
-        notify('Viaje finalizado. Ya está disponible en tu historial.');
-      } else if (trip.status === 'NO_DRIVERS_AVAILABLE') {
-        notify('No pudimos asignarte un chofer a este viaje. Podés volver a intentarlo en unos minutos.', 'error');
+    if (role !== 'pasajero' || !tripId) {
+      lastNotifiedPassengerTrip.current = { tripId: null, status: null };
+    } else if (trip && trip.id === tripId) {
+      const anterior = lastNotifiedPassengerTrip.current;
+      const cambioDeEstado = anterior.tripId === trip.id && anterior.status !== trip.status;
+      const esTerminal = TERMINAL_STATUSES.has(trip.status);
+
+      if ((cambioDeEstado || (anterior.tripId !== trip.id && esTerminal)) &&
+          PASSENGER_STATUS_NOTIFICATIONS[trip.status]) {
+        const [message, kind] = PASSENGER_STATUS_NOTIFICATIONS[trip.status];
+        notify(message, kind);
       }
-      setTrip(null);
-      setTripId('');
-      setQuote(null);
-      setStreamOnline(false);
-      sessionStorage.removeItem(ACTIVE_TRIP_KEY);
+      lastNotifiedPassengerTrip.current = { tripId: trip.id, status: trip.status };
+
+      if (esTerminal) {
+        setTrip(null);
+        setTripId('');
+        setQuote(null);
+        setStreamOnline(false);
+        sessionStorage.removeItem(ACTIVE_TRIP_KEY);
+      }
     }
     if (role === 'chofer' && driverTrip && TERMINAL_STATUSES.has(driverTrip.status)) {
+      if (driverTrip.status === 'CANCELLED_BY_PASSENGER') {
+        notify('El pasajero canceló el viaje.', 'error');
+      } else if (driverTrip.status === 'CANCELLED_BY_OPERATOR') {
+        notify('Un operador canceló el viaje.', 'error');
+      } else if (driverTrip.status === 'CANCELLED') {
+        notify('El viaje fue cancelado.', 'error');
+      }
       setDriverTrip(null);
       setStreamOnline(false);
     }
-  }, [role, tripId, trip?.status, driverTrip?.status, notify]);
+  }, [role, tripId, trip, driverTrip, notify]);
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -87,7 +129,7 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
 
   useEffect(() => {
     if (!['pasajero', 'chofer', 'conductor'].includes(role) ||
-        !trackedTripId || !session.accessToken) return undefined;
+        !trackedTripId || !session?.user?.id) return undefined;
     const setTrackedTrip = role === 'pasajero' ? setTrip : setDriverTrip;
     const controller = new AbortController();
     let reconnectDelay = 1000;
@@ -99,7 +141,12 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
           });
           setTrackedTrip(currentTrip);
           const response = await fetch(`/api/v1/viajes/${encodeURIComponent(trackedTripId)}/seguimiento/eventos`, {
-            headers: { Authorization: `Bearer ${session.accessToken}`, 'X-Correlation-Id': uuid(), Accept: 'text/event-stream' },
+            credentials: 'include',
+            headers: {
+              ...(session.accessToken ? { Authorization: `Bearer ${session.accessToken}` } : {}),
+              'X-Correlation-Id': uuid(),
+              Accept: 'text/event-stream'
+            },
             signal: controller.signal
           });
           if (!response.ok) {
@@ -162,6 +209,7 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
 
   function navigate(next) {
     if (next !== 'history') setSelectedHistoryTrip(null);
+    setNotificationsOpen(false);
     setSection(next);
   }
 
@@ -235,7 +283,7 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
     cancellationPolicyError,
     onTripCancelled: handleTripCancelled
   };
-  const driverProps = { ...commonProps, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus };
+  const driverProps = { ...commonProps, notifyAvailability: notifyDriverAvailability, resetAvailabilityNotices: resetDriverAvailabilityMessages, driverStatus, setDriverStatus, driverTrip, setDriverTrip, loadDriverStatus };
   let page;
   if (section === 'history') page = <HistoryPage {...{ session, history, loadHistory, loadTrip, selectedTrip: selectedHistoryTrip, onCloseSelectedTrip: () => setSelectedHistoryTrip(null) }} />;
   else if (section === 'penalties' && role === 'pasajero') page = <PenaltiesPage session={session} notify={notify} />;
@@ -260,16 +308,21 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
       : 'API conectada';
   const trackedTrip = role === 'chofer' ? driverTrip : trip;
 
+  const isDriverOverview = role === 'chofer' && section === 'overview';
+
   return (
     <div className="app-screen">
       <Header
-        session={session}
-        online={online}
-        connectionText={connectionText}
-        trackingConnected={!trackedTripId || streamOnline || TERMINAL_STATUSES.has(trackedTrip?.status)}
-        onLogout={logout}
-        theme={theme}
-        onThemeToggle={onThemeToggle}
+        right={
+          <NotificationCenter
+            items={notifications}
+            open={notificationsOpen}
+            onToggle={() => setNotificationsOpen((current) => !current)}
+            onClose={() => setNotificationsOpen(false)}
+            onDismiss={onDismissNotification}
+            onClear={onClearNotifications}
+          />
+        }
       />
       <main className="dashboard">
         <aside className="sidebar">
@@ -278,12 +331,25 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
             {nav.map((item) => <button key={item.id} className={`nav-item${(section === item.id || (role === 'chofer' && section === 'overview' && item.id === 'overview')) ? ' is-active' : ''}`} type="button" onClick={() => navigate(item.id)}><span className="nav-icon"><SectionIcon name={item.icon} /></span>{item.label}</button>)}
           </nav>
           <div className="sidebar-bottom">
-            <div className="help-card"><span className="help-icon">✳</span><strong>Modo demostración</strong><p>Esta app se conecta a la API de AppUrbe en el mismo origen.</p></div>
-            <span className="sidebar-version">APPURBE WEB <span>·</span> REACT</span>
+            <div className="sidebar-account">
+              <div className="sidebar-user-chip">
+                <span className="avatar">{session.user.name.trim().charAt(0).toUpperCase()}</span>
+                <div className="sidebar-user-copy"><strong>{session.user.name}</strong><span className="role-badge">{roleLabel(session.user.role)}</span></div>
+              </div>
+              <span className={`connection-pill${online && (!trackedTripId || streamOnline || TERMINAL_STATUSES.has(trackedTrip?.status)) ? '' : ' is-offline'}`}>
+                <i className="connection-dot" />{connectionText}
+              </span>
+            </div>
+            <div className="sidebar-controls">
+              <ThemeToggle theme={theme} onToggle={onThemeToggle} />
+              <button className="icon-button" type="button" aria-label="Cerrar sesión" title="Cerrar sesión" onClick={logout}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3m9-8h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" /></svg>
+              </button>
+            </div>
           </div>
         </aside>
         <section className="content">
-          <div className="page-heading"><div><div className="eyebrow">{title[0]}</div><h1>{title[1]}</h1><p>{title[2]}</p></div></div>
+          {!isDriverOverview && <div className="page-heading"><div><div className="eyebrow">{title[0]}</div><h1>{title[1]}</h1><p>{title[2]}</p></div></div>}
           {page}
           {role === 'chofer' && section === 'history' && <DriverPage {...driverProps} isHome={false} />}
         </section>
@@ -291,6 +357,10 @@ function AppShell({ session, notify, logout, theme, onThemeToggle }) {
       <Footer />
     </div>
   );
+}
+
+function roleLabel(role) {
+  return ({ pasajero: 'Pasajero', chofer: 'Chofer', conductor: 'Chofer', administrador: 'Admin', operador: 'Operador' })[role] || role;
 }
 
 function SectionIcon({ name }) {

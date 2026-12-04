@@ -3,7 +3,7 @@ export default function ToastViewport({ items, dismiss }) {
     <div className="toast-region" aria-live="polite">
       {items.map((item) => (
         <div
-          className={`toast${item.kind === 'error' ? ' is-error' : ''}`}
+          className={`toast${item.kind === 'error' ? ' is-error' : item.kind === 'info' ? ' is-info' : ''}`}
           key={item.id}
           onClick={() => dismiss(item.id)}
         >

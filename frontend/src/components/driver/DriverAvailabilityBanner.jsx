@@ -1,10 +1,15 @@
+import { useEffect } from 'react';
+
 export default function DriverAvailabilityBanner({
   status,
   hasActiveTrip,
   availabilityLocationBusy,
   availabilityLocationError,
-  sharingAvailabilityLocation
+  sharingAvailabilityLocation,
+  notify
 }) {
+  const isSharingLocation = status.available && sharingAvailabilityLocation && !hasActiveTrip;
+
   const enabled = status.enabled === true;
   const ready = Boolean(status.vehicleRegistered);
   const configurationComplete = status.profileExists === true && ready && enabled;
@@ -60,5 +65,15 @@ export default function DriverAvailabilityBanner({
     };
   }
 
-  return <div className={banner.className}><span>{banner.icon}</span><div><strong>{banner.title}</strong>{banner.message}</div></div>;
+  const kind = banner.className.includes('banner-success') ? 'success' : banner.className.includes('banner-info') ? 'info' : 'error';
+  const isAuthenticationMessage = /bearer|token|autenticaci[oó]|\b401\b|\b403\b/i.test(banner.message);
+  const isLocationStartup = status.available && !availabilityLocationError &&
+    (availabilityLocationBusy || !sharingAvailabilityLocation);
+  useEffect(() => {
+    if (isAuthenticationMessage || isLocationStartup) return;
+    notify(`${banner.title}: ${banner.message}`, kind);
+  }, [banner.title, banner.message, kind, isAuthenticationMessage, isLocationStartup, notify]);
+
+  if (isAuthenticationMessage) return <div className={banner.className} role="alert"><span>{banner.icon}</span><div><strong>{banner.title}</strong>{banner.message}</div></div>;
+  return null;
 }

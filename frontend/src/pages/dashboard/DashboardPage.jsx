@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Footer from '../../layout/footer/Footer.jsx';
 import Header from '../../layout/header/Header.jsx';
 import { request, uuid } from '../../services/api.js';

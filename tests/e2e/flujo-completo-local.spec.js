@@ -104,7 +104,12 @@ test.describe('CI E2E full-stack en memoria (CSP, Cookie HttpOnly, Viaje y Mapa)
       await page.getByLabel('Nombre y apellido').fill('Pasajero Cookie');
       await page.getByLabel('Correo electrónico').fill(email);
       await page.getByLabel('Contraseña').fill('Secreto1234');
+      const respuestaRegistro = page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/identidad/registro')
+      );
       await page.getByRole('button', { name: /Crear mi cuenta/ }).click();
+      const registro = await respuestaRegistro;
+      expect(registro.status(), await registro.text()).toBe(201);
 
       await expect(page.getByRole('heading', { name: /Buen día, Pasajero\./ })).toBeVisible({ timeout: 10_000 });
 
@@ -167,7 +172,12 @@ test.describe('CI E2E full-stack en memoria (CSP, Cookie HttpOnly, Viaje y Mapa)
       await driverPage.getByLabel('Quiero usar AppUrbe como').selectOption('chofer');
       await driverPage.getByLabel('Correo electrónico').fill(driverEmail);
       await driverPage.getByLabel('Contraseña').fill('Secreto1234');
+      const respuestaRegistroChofer = driverPage.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/identidad/registro')
+      );
       await driverPage.getByRole('button', { name: /Crear mi cuenta/ }).click();
+      const registroChofer = await respuestaRegistroChofer;
+      expect(registroChofer.status(), await registroChofer.text()).toBe(201);
 
       await expect(driverPage.getByRole('heading', { name: 'Tu próxima oportunidad.' })).toBeVisible({ timeout: 10_000 });
       await driverPage.getByLabel('Número de licencia').fill('LIC-E2E-123');
